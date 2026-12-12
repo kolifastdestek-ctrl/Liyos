@@ -33,9 +33,18 @@ if not gradle.exists():
 g = gradle.read_text()
 g2 = g.replace("flutter.minSdkVersion", "24")
 g2 = re.sub(r"minSdkVersion\s+\d+", "minSdkVersion 24", g2)
+g2 = re.sub(r"compileSdk\s*=\s*[^\n]+", "compileSdk = 37", g2)
+g2 = re.sub(r"compileSdkVersion\s+[^\n]+", "compileSdkVersion 37", g2)
 gradle.write_text(g2)
 
+# Gradle eklentisi bu SDK'yı "test edilmemiş" diye reddetmesin
+props = android / "gradle.properties"
+pt = props.read_text() if props.exists() else ""
+if "suppressUnsupportedCompileSdk" not in pt:
+    pt += "\nandroid.suppressUnsupportedCompileSdk=37\n"
+props.write_text(pt)
+
 print("Manifest:\n", m)
-print("Gradle minSdk satırları:", [l for l in g2.splitlines() if "minSdk" in l])
+print("Gradle SDK satırları:", [l for l in g2.splitlines() if "Sdk" in l])
 if "RECORD_AUDIO" not in m:
     sys.exit("İzinler eklenemedi")
