@@ -134,6 +134,7 @@ class CallService {
     await callRef.update({
       'answer': {'type': ans.type, 'sdp': ans.sdp},
       'status': 'accepted',
+      'answered': true,
     });
     _listenCandidates('callerCandidates');
     _callSub = callRef.snapshots().listen((s) {

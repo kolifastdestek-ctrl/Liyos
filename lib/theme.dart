@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class C {
   static const green = Color(0xFF008069);
   static const greenDark = Color(0xFF005C4B);
   static const greenBright = Color(0xFF25D366);
+  static const brand = Color(0xFF1DAA61); // başlık, rozet, düğmeler
+  static const navPill = Color(0xFFD8FDD2);
   static const bubbleOut = Color(0xFFD9FDD3);
   static const chatBg = Color(0xFFEFEAE2);
   static const panel = Color(0xFFF0F2F5);
+  static const divider = Color(0xFFE9EDEF);
   static const text = Color(0xFF111B21);
   static const grey = Color(0xFF667781);
+  static const tick = Color(0xFF8696A0);
   static const icon = Color(0xFF54656F);
   static const red = Color(0xFFEA0038);
+  static const notice = Color(0xFFFFEECD);
   static const callBg = Color(0xFF0B141A);
   static const callPanel = Color(0xFF1F2C34);
   static const callBtn = Color(0xFF2A3942);
@@ -36,22 +42,39 @@ class C {
 ThemeData buildTheme() {
   return ThemeData(
     useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(seedColor: C.green, primary: C.green),
+    colorScheme: ColorScheme.fromSeed(seedColor: C.green, primary: C.green, surface: Colors.white),
     scaffoldBackgroundColor: Colors.white,
+    splashFactory: InkRipple.splashFactory,
     appBarTheme: const AppBarTheme(
-      backgroundColor: C.green,
-      foregroundColor: Colors.white,
+      backgroundColor: Colors.white,
+      foregroundColor: C.text,
+      surfaceTintColor: Colors.transparent,
+      scrolledUnderElevation: 0,
       elevation: 0,
-      titleTextStyle: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: Colors.white),
+      iconTheme: IconThemeData(color: C.text),
+      actionsIconTheme: IconThemeData(color: C.text),
+      systemOverlayStyle: SystemUiOverlayStyle(
+        statusBarColor: Colors.white,
+        statusBarIconBrightness: Brightness.dark,
+        statusBarBrightness: Brightness.light,
+        systemNavigationBarColor: Colors.white,
+        systemNavigationBarIconBrightness: Brightness.dark,
+      ),
+      titleTextStyle: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: C.text),
     ),
+    dividerTheme: const DividerThemeData(color: C.divider, thickness: 1, space: 1),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
-        backgroundColor: C.green,
+        backgroundColor: C.brand,
         foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(56),
-        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        elevation: 0,
+        minimumSize: const Size.fromHeight(52),
+        textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
       ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(foregroundColor: C.green),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
@@ -59,6 +82,23 @@ ThemeData buildTheme() {
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
     ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      textStyle: const TextStyle(fontSize: 16, color: C.text),
+    ),
+    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
   );
 }
 
@@ -71,11 +111,83 @@ class Avatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final letter = name.isEmpty ? '?' : name.characters.first.toUpperCase();
-    return CircleAvatar(
-      radius: size / 2,
-      backgroundColor: C.avatarFor(id),
+    final base = C.avatarFor(id);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.lerp(base, Colors.white, 0.18)!, base],
+        ),
+      ),
       child: Text(letter,
-          style: TextStyle(color: Colors.white, fontSize: size * 0.42, fontWeight: FontWeight.w800)),
+          style: TextStyle(color: Colors.white, fontSize: size * 0.42, fontWeight: FontWeight.w700)),
     );
   }
 }
+
+/// Sohbet arka planındaki silik desen (kalp, yıldız, bulut…).
+class DoodlePainter extends CustomPainter {
+  const DoodlePainter();
+
+  static const _icons = <IconData>[
+    Icons.favorite_border,
+    Icons.star_border,
+    Icons.chat_bubble_outline,
+    Icons.music_note_outlined,
+    Icons.cloud_outlined,
+    Icons.pets_outlined,
+    Icons.wb_sunny_outlined,
+    Icons.local_florist_outlined,
+    Icons.cake_outlined,
+    Icons.emoji_emotions_outlined,
+    Icons.icecream_outlined,
+    Icons.toys_outlined,
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const step = 62.0;
+    var i = 0;
+    var row = 0;
+    for (double y = 18; y < size.height + step; y += step, row++) {
+      final shift = row.isOdd ? step / 2 : 0.0;
+      for (double x = 14 + shift; x < size.width + step; x += step, i++) {
+        final icon = _icons[(i * 5 + row * 3) % _icons.length];
+        final tp = TextPainter(
+          text: TextSpan(
+            text: String.fromCharCode(icon.codePoint),
+            style: TextStyle(
+              fontFamily: icon.fontFamily,
+              package: icon.fontPackage,
+              fontSize: 22,
+              color: const Color(0x12000000),
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        canvas.save();
+        canvas.translate(x, y);
+        canvas.rotate(((i % 5) - 2) * 0.2);
+        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+        canvas.restore();
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant DoodlePainter oldDelegate) => false;
+}
+
+/// Koyu arama ekranlarında durum çubuğu da koyu olsun.
+const darkSystemBars = SystemUiOverlayStyle(
+  statusBarColor: Color(0x00000000),
+  statusBarIconBrightness: Brightness.light,
+  statusBarBrightness: Brightness.dark,
+  systemNavigationBarColor: C.callBg,
+  systemNavigationBarIconBrightness: Brightness.light,
+);

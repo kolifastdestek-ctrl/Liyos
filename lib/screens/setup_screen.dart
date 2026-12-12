@@ -118,13 +118,7 @@ class _SetupScreenState extends State<SetupScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    width: 88,
-                    height: 88,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: C.green, borderRadius: BorderRadius.circular(26)),
-                    child: const Icon(Icons.home_rounded, color: Colors.white, size: 52),
-                  ),
+                  Center(child: Image.asset('assets/logo.png', width: 104, height: 104)),
                   const SizedBox(height: 20),
                   const Text('Liyos',
                       textAlign: TextAlign.center,

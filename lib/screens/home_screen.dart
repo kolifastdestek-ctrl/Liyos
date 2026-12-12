@@ -4,12 +4,16 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../format.dart';
 import '../services/call_service.dart';
 import '../session.dart';
 import '../theme.dart';
+import 'call_screen.dart';
 import 'chat_screen.dart';
 import 'incoming_call_screen.dart';
 import 'setup_screen.dart';
+
+typedef MemberDoc = QueryDocumentSnapshot<Map<String, dynamic>>;
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -21,8 +25,12 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription? callSub;
   StreamSubscription? selfSub;
+  StreamSubscription? membersSub;
   final Set<String> shownCalls = {};
+  final searchCtrl = TextEditingController();
   String? familyCode;
+  List<MemberDoc>? people; // onaylı üyeler (ben hariç)
+  int tab = 0;
 
   CollectionReference<Map<String, dynamic>> get members => Session.family.collection('members');
 
@@ -31,6 +39,13 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _listenCalls();
     _watchSelf();
+    membersSub = members.where('approved', isEqualTo: true).snapshots().listen((q) {
+      if (!mounted) return;
+      setState(() => people = q.docs.where((d) => d.id != Session.uid).toList());
+    }, onError: (_) {
+      if (mounted) setState(() => people = []);
+    });
+    searchCtrl.addListener(() => setState(() {}));
     if (Session.isParent) _loadCode();
   }
 
@@ -84,29 +99,77 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     callSub?.cancel();
     selfSub?.cancel();
+    membersSub?.cancel();
+    searchCtrl.dispose();
     super.dispose();
+  }
+
+  // ───────────────────────── yardımcılar
+
+  String _nameOf(String uid, [String? fallback]) {
+    for (final d in people ?? const <MemberDoc>[]) {
+      if (d.id == uid) return (d.data()['name'] as String?) ?? '?';
+    }
+    return fallback ?? 'Aile üyesi';
+  }
+
+  String _roleText(MemberDoc d) {
+    switch (d.data()['role']) {
+      case 'parent':
+        return 'Ebeveyn';
+      case 'adult':
+        return 'Aile';
+      default:
+        return 'Çocuk';
+    }
+  }
+
+  Future<void> _openChat(String uid, String name, String subtitle) async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ChatScreen(peerUid: uid, peerName: name, peerSubtitle: subtitle),
+    ));
+    if (mounted) setState(() {}); // okunmamış rozetlerini yenile
+  }
+
+  void _call(String uid, String name, bool video) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => CallScreen(
+        callId: CallService.newCallId(),
+        isCaller: true,
+        video: video,
+        peerUid: uid,
+        peerName: name,
+      ),
+    ));
   }
 
   void _showCode() {
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
-        title: const Text('Aile kodu'),
+        title: const Text('Aile kodu', style: TextStyle(fontWeight: FontWeight.w600)),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Kızının tabletinde Liyos\'u aç, "Aileye katıl" de ve bu kodu yaz:',
-              style: TextStyle(fontSize: 16)),
-          const SizedBox(height: 18),
-          SelectableText(familyCode ?? '…',
-              style: const TextStyle(fontSize: 40, fontWeight: FontWeight.w800, letterSpacing: 8, color: C.green)),
+          const Text('Yeni cihazda Liyos\'u aç, "Aileye katıl" de ve bu kodu yaz:',
+              style: TextStyle(fontSize: 15, color: C.grey)),
+          const SizedBox(height: 20),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            decoration: BoxDecoration(color: C.navPill, borderRadius: BorderRadius.circular(16)),
+            child: SelectableText(familyCode ?? '…',
+                style: const TextStyle(
+                    fontSize: 36, fontWeight: FontWeight.w700, letterSpacing: 8, color: C.greenDark)),
+          ),
         ]),
         actions: [
           TextButton(
             onPressed: () {
               if (familyCode != null) Clipboard.setData(ClipboardData(text: familyCode!));
               Navigator.pop(context);
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kod kopyalandı')));
             },
-            child: const Text('Kopyala ve kapat'),
+            child: const Text('Kopyala'),
           ),
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Kapat')),
         ],
       ),
     );
@@ -129,48 +192,291 @@ class _HomeScreenState extends State<HomeScreen> {
     if (ok == true) await members.doc(uid).delete();
   }
 
+  void _manageMembers() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const _SheetHandle(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Aile üyeleri', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            ),
+          ),
+          ListTile(
+            leading: const CircleAvatar(
+                radius: 24, backgroundColor: C.brand, child: Icon(Icons.person_add_alt_1, color: Colors.white)),
+            title: const Text('Yeni kişi ekle', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
+            subtitle: const Text('Aile kodunu göster'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _showCode();
+            },
+          ),
+          for (final d in people ?? const <MemberDoc>[])
+            ListTile(
+              leading: Avatar(id: d.id, name: (d.data()['name'] as String?) ?? '?', size: 48),
+              title: Text((d.data()['name'] as String?) ?? '?', style: const TextStyle(fontSize: 17)),
+              subtitle: Text(_roleText(d)),
+              trailing: d.data()['role'] == 'parent'
+                  ? null
+                  : TextButton(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _removeMember(d.id, (d.data()['name'] as String?) ?? '?');
+                      },
+                      child: const Text('Çıkar', style: TextStyle(color: C.red)),
+                    ),
+            ),
+          const SizedBox(height: 12),
+        ]),
+      ),
+    );
+  }
+
+  void _pickMember({required bool forCall}) {
+    final list = people ?? const <MemberDoc>[];
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.75),
+          child: ListView(shrinkWrap: true, children: [
+            const _SheetHandle(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Text(forCall ? 'Arama yap' : 'Yeni sohbet',
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            ),
+            if (list.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('Henüz ailede başka kimse yok.', style: TextStyle(color: C.grey, fontSize: 16)),
+              ),
+            for (final d in list)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+                leading: Avatar(id: d.id, name: (d.data()['name'] as String?) ?? '?', size: 48),
+                title: Text((d.data()['name'] as String?) ?? '?',
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
+                subtitle: Text(_roleText(d)),
+                trailing: forCall
+                    ? Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconButton(
+                          icon: const Icon(Icons.call_outlined, color: C.green),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _call(d.id, (d.data()['name'] as String?) ?? '?', false);
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.videocam_outlined, color: C.green),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _call(d.id, (d.data()['name'] as String?) ?? '?', true);
+                          },
+                        ),
+                      ])
+                    : null,
+                onTap: forCall
+                    ? null
+                    : () {
+                        Navigator.pop(ctx);
+                        _openChat(d.id, (d.data()['name'] as String?) ?? '?', _roleText(d));
+                      },
+              ),
+            const SizedBox(height: 12),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  void _about() {
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        icon: const Icon(Icons.favorite, color: C.brand, size: 36),
+        title: const Text('Liyos'),
+        content: Text(
+          'Sadece aile için mesajlaşma ve arama.\n\n'
+          'Adın: ${Session.name}\n'
+          'Rol: ${Session.isParent ? 'Ebeveyn' : (Session.role == 'adult' ? 'Aile' : 'Çocuk')}',
+          style: const TextStyle(fontSize: 15),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tamam'))],
+      ),
+    );
+  }
+
+  // ───────────────────────── ekran
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Liyos'),
+        titleSpacing: 20,
+        title: Text(
+          tab == 0 ? 'Liyos' : 'Aramalar',
+          style: TextStyle(
+            color: tab == 0 ? C.brand : C.text,
+            fontSize: tab == 0 ? 26 : 22,
+            fontWeight: tab == 0 ? FontWeight.w700 : FontWeight.w600,
+            letterSpacing: -0.3,
+          ),
+        ),
         actions: [
           if (Session.isParent)
             IconButton(
-              tooltip: 'Aile kodu',
-              icon: const Icon(Icons.person_add_alt_1),
+              tooltip: 'Kişi ekle',
+              icon: const Icon(Icons.person_add_alt_1_outlined),
               onPressed: _showCode,
             ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert),
+            onSelected: (v) {
+              if (v == 'code') _showCode();
+              if (v == 'members') _manageMembers();
+              if (v == 'about') _about();
+            },
+            itemBuilder: (_) => [
+              if (Session.isParent) const PopupMenuItem(value: 'code', child: Text('Aile kodu')),
+              if (Session.isParent) const PopupMenuItem(value: 'members', child: Text('Aile üyeleri')),
+              const PopupMenuItem(value: 'about', child: Text('Profil ve bilgi')),
+            ],
+          ),
+          const SizedBox(width: 4),
         ],
       ),
-      body: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            color: C.green,
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Text(
-              'Merhaba ${Session.name}! Kiminle konuşmak istersin?',
-              style: const TextStyle(color: C.bubbleOut, fontSize: 16),
-            ),
-          ),
-          if (Session.isParent) _requests(),
-          Expanded(child: _memberList()),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFFE9EDEF)))),
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.shield_outlined, size: 18, color: C.grey),
-                SizedBox(width: 8),
-                Text('Sadece ebeveynin onayladığı kişiler', style: TextStyle(color: C.grey, fontSize: 14)),
-              ],
-            ),
-          ),
-        ],
+      body: tab == 0 ? _chats() : _calls(),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => _pickMember(forCall: tab == 1),
+        backgroundColor: C.brand,
+        foregroundColor: Colors.white,
+        elevation: 3,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: Icon(tab == 0 ? Icons.add_comment_rounded : Icons.add_ic_call_rounded),
       ),
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(border: Border(top: BorderSide(color: C.divider))),
+        child: NavigationBar(
+          selectedIndex: tab,
+          onDestinationSelected: (i) => setState(() => tab = i),
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          indicatorColor: C.navPill,
+          height: 70,
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.chat_outlined),
+              selectedIcon: Icon(Icons.chat, color: C.greenDark),
+              label: 'Sohbetler',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.call_outlined),
+              selectedIcon: Icon(Icons.call, color: C.greenDark),
+              label: 'Aramalar',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _searchBox() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      child: TextField(
+        controller: searchCtrl,
+        style: const TextStyle(fontSize: 16),
+        decoration: InputDecoration(
+          hintText: 'Ara',
+          hintStyle: const TextStyle(color: C.grey),
+          prefixIcon: const Icon(Icons.search, color: C.grey),
+          suffixIcon: searchCtrl.text.isEmpty
+              ? null
+              : IconButton(icon: const Icon(Icons.close, color: C.grey), onPressed: searchCtrl.clear),
+          filled: true,
+          fillColor: C.panel,
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(26), borderSide: BorderSide.none),
+        ),
+      ),
+    );
+  }
+
+  Widget _chats() {
+    final q = searchCtrl.text.trim().toLowerCase();
+    final list = (people ?? const <MemberDoc>[])
+        .where((d) => q.isEmpty || ((d.data()['name'] as String?) ?? '').toLowerCase().contains(q))
+        .toList();
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 90),
+      children: [
+        _searchBox(),
+        if (Session.isParent) _requests(),
+        if (people == null)
+          const Padding(
+            padding: EdgeInsets.only(top: 80),
+            child: Center(child: CircularProgressIndicator(color: C.brand)),
+          )
+        else if (people!.isEmpty)
+          _empty(
+            Icons.family_restroom_rounded,
+            'Henüz kimse yok',
+            Session.isParent
+                ? 'Sağ üstteki kişi ekle düğmesinden aile kodunu al ve kızının tabletinde yaz.'
+                : 'Ebeveynin seni onayladığında aile burada görünecek.',
+          )
+        else if (list.isEmpty)
+          _empty(Icons.search_off_rounded, 'Sonuç yok', '"${searchCtrl.text}" adında biri bulunamadı.')
+        else
+          for (final d in list)
+            _ChatTile(
+              key: ValueKey(d.id),
+              peerUid: d.id,
+              peerName: (d.data()['name'] as String?) ?? '?',
+              onTap: () => _openChat(d.id, (d.data()['name'] as String?) ?? '?', _roleText(d)),
+              onLongPress: Session.isParent && d.data()['role'] != 'parent'
+                  ? () => _removeMember(d.id, (d.data()['name'] as String?) ?? '?')
+                  : null,
+            ),
+        if (people != null && people!.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.lock_outline, size: 14, color: C.grey),
+              SizedBox(width: 6),
+              Flexible(
+                child: Text('Sadece ebeveynin onayladığı aile üyeleri',
+                    style: TextStyle(color: C.grey, fontSize: 13)),
+              ),
+            ]),
+          ),
+      ],
+    );
+  }
+
+  Widget _empty(IconData icon, String title, String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(32, 60, 32, 20),
+      child: Column(children: [
+        Container(
+          width: 96,
+          height: 96,
+          decoration: const BoxDecoration(color: C.navPill, shape: BoxShape.circle),
+          child: Icon(icon, size: 48, color: C.green),
+        ),
+        const SizedBox(height: 20),
+        Text(title, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600, color: C.text)),
+        const SizedBox(height: 8),
+        Text(text, textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, color: C.grey, height: 1.4)),
+      ]),
     );
   }
 
@@ -185,25 +491,26 @@ class _HomeScreenState extends State<HomeScreen> {
             final name = (d.data()['name'] as String?) ?? '?';
             final role = d.data()['role'] == 'adult' ? 'yetişkin' : 'çocuk';
             return Container(
-              margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-              padding: const EdgeInsets.all(14),
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
               decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0xFFFCD34D), width: 2),
+                color: const Color(0xFFF2FCEF),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFFBDEBC4)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('YENİ KİŞİ İSTEĞİ',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Color(0xFF92400E))),
-                  const SizedBox(height: 10),
                   Row(children: [
-                    Avatar(id: d.id, name: name, size: 46),
+                    Avatar(id: d.id, name: name, size: 48),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: Text('$name ($role) aileye katılmak istiyor',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 2),
+                        Text('Aileye katılmak istiyor ($role)',
+                            style: const TextStyle(fontSize: 14, color: C.grey)),
+                      ]),
                     ),
                   ]),
                   const SizedBox(height: 12),
@@ -211,18 +518,20 @@ class _HomeScreenState extends State<HomeScreen> {
                     Expanded(
                       child: ElevatedButton(
                         onPressed: () => members.doc(d.id).update({'approved': true}),
+                        style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
                         child: const Text('Onayla'),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
-                      child: OutlinedButton(
+                      child: TextButton(
                         onPressed: () => members.doc(d.id).delete(),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size.fromHeight(56),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        style: TextButton.styleFrom(
+                          foregroundColor: C.red,
+                          minimumSize: const Size.fromHeight(44),
+                          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                         ),
-                        child: const Text('Reddet', style: TextStyle(fontSize: 18)),
+                        child: const Text('Reddet'),
                       ),
                     ),
                   ]),
@@ -235,46 +544,229 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _memberList() {
+  Widget _calls() {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: members.where('approved', isEqualTo: true).snapshots(),
+      stream: CallService.calls
+          .where(Filter.or(
+            Filter('from', isEqualTo: Session.uid),
+            Filter('to', isEqualTo: Session.uid),
+          ))
+          .limit(100)
+          .snapshots(),
       builder: (context, snap) {
-        if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: C.green));
-        final docs = snap.data!.docs.where((d) => d.id != Session.uid).toList();
-        if (docs.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Text(
-                Session.isParent
-                    ? 'Henüz kimse yok.\nSağ üstteki kişi ekle düğmesinden aile kodunu al ve kızının tabletinde yaz.'
-                    : 'Henüz kimse yok.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 17, color: C.grey),
-              ),
-            ),
-          );
+        if (snap.hasError) {
+          return ListView(children: [
+            _empty(Icons.call_outlined, 'Aramalar yüklenemedi', 'İnternet bağlantını kontrol et.'),
+          ]);
         }
-        return ListView.separated(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          itemCount: docs.length,
-          separatorBuilder: (_, __) => const Divider(height: 1, indent: 88),
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: C.brand));
+        final docs = snap.data!.docs.toList()
+          ..sort((a, b) {
+            final ta = a.data()['createdAt'];
+            final tb = b.data()['createdAt'];
+            final ma = ta is Timestamp ? ta.millisecondsSinceEpoch : 0;
+            final mb = tb is Timestamp ? tb.millisecondsSinceEpoch : 0;
+            return mb.compareTo(ma);
+          });
+        if (docs.isEmpty) {
+          return ListView(children: [
+            _empty(Icons.call_outlined, 'Henüz arama yok',
+                'Aşağıdaki yeşil düğmeye basarak aileden birini sesli ya da görüntülü arayabilirsin.'),
+          ]);
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.only(bottom: 90),
+          itemCount: docs.length + 1,
           itemBuilder: (context, i) {
-            final d = docs[i];
-            final name = (d.data()['name'] as String?) ?? '?';
-            final isParent = d.data()['role'] == 'parent';
-            return ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              leading: Avatar(id: d.id, name: name, size: 56),
-              title: Text(name, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: C.text)),
-              subtitle: Text(isParent ? 'Ebeveyn' : 'Aile', style: const TextStyle(fontSize: 15, color: C.grey)),
-              trailing: const Icon(Icons.chevron_right, color: C.grey),
-              onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => ChatScreen(peerUid: d.id, peerName: name),
-              )),
-              onLongPress: Session.isParent && !isParent ? () => _removeMember(d.id, name) : null,
+            if (i == 0) {
+              return const Padding(
+                padding: EdgeInsets.fromLTRB(20, 8, 20, 6),
+                child: Text('Son aramalar', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              );
+            }
+            final d = docs[i - 1].data();
+            final outgoing = d['from'] == Session.uid;
+            final peer = outgoing ? (d['to'] as String? ?? '') : (d['from'] as String? ?? '');
+            final name = _nameOf(peer, outgoing ? null : d['fromName'] as String?);
+            final missed = !outgoing && d['answered'] != true;
+            final video = d['video'] == true;
+            final ts = d['createdAt'];
+            final when = ts is Timestamp ? Fmt.callTime(ts.toDate()) : '';
+            return InkWell(
+              onTap: () => _call(peer, name, video),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(children: [
+                  Avatar(id: peer, name: name, size: 52),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.w500, color: missed ? C.red : C.text)),
+                      const SizedBox(height: 3),
+                      Row(children: [
+                        Icon(outgoing ? Icons.call_made : Icons.call_received,
+                            size: 16, color: missed ? C.red : C.brand),
+                        const SizedBox(width: 4),
+                        Text(when, style: const TextStyle(fontSize: 14, color: C.grey)),
+                      ]),
+                    ]),
+                  ),
+                  Icon(video ? Icons.videocam_outlined : Icons.call_outlined, color: C.text),
+                ]),
+              ),
             );
           },
+        );
+      },
+    );
+  }
+}
+
+class _SheetHandle extends StatelessWidget {
+  const _SheetHandle();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.only(top: 10, bottom: 10),
+        width: 36,
+        height: 4,
+        decoration: BoxDecoration(color: const Color(0xFFD1D7DB), borderRadius: BorderRadius.circular(2)),
+      ),
+    );
+  }
+}
+
+/// Sohbet listesindeki satır: son mesaj, saat ve okunmamış rozeti.
+class _ChatTile extends StatefulWidget {
+  final String peerUid;
+  final String peerName;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  const _ChatTile({
+    super.key,
+    required this.peerUid,
+    required this.peerName,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  @override
+  State<_ChatTile> createState() => _ChatTileState();
+}
+
+class _ChatTileState extends State<_ChatTile> {
+  late final String chatId = Session.chatIdWith(widget.peerUid);
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> stream = Session.family
+      .collection('chats')
+      .doc(chatId)
+      .collection('messages')
+      .orderBy('createdAt', descending: true)
+      .limit(30)
+      .snapshots();
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
+      builder: (context, snap) {
+        final docs = snap.data?.docs ?? const [];
+        final last = docs.isEmpty ? null : docs.first.data();
+        final read = Session.lastRead[chatId] ?? 0;
+        var unread = 0;
+        for (final m in docs) {
+          final d = m.data();
+          final t = d['createdAt'];
+          if (d['from'] == widget.peerUid && t is Timestamp && t.millisecondsSinceEpoch > read) unread++;
+        }
+        final ts = last?['createdAt'];
+        final time = ts is Timestamp ? Fmt.listTime(ts.toDate()) : '';
+        final mine = last?['from'] == Session.uid;
+
+        IconData? kindIcon;
+        String preview;
+        switch (last?['type']) {
+          case null:
+            preview = 'Sohbeti başlatmak için dokun';
+            break;
+          case 'image':
+            kindIcon = Icons.photo_camera;
+            preview = 'Fotoğraf';
+            break;
+          case 'voice':
+            kindIcon = Icons.mic;
+            preview = 'Sesli mesaj (${Fmt.secs((last!['seconds'] as num?)?.toInt() ?? 0)})';
+            break;
+          default:
+            preview = (last!['text'] as String?) ?? '';
+        }
+
+        return InkWell(
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(children: [
+              Avatar(id: widget.peerUid, name: widget.peerName, size: 54),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Expanded(
+                      child: Text(widget.peerName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: C.text)),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(time,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: unread > 0 ? C.brand : C.grey,
+                          fontWeight: unread > 0 ? FontWeight.w600 : FontWeight.w400,
+                        )),
+                  ]),
+                  const SizedBox(height: 3),
+                  Row(children: [
+                    if (mine && last != null) ...[
+                      const Icon(Icons.done, size: 17, color: C.tick),
+                      const SizedBox(width: 3),
+                    ],
+                    if (kindIcon != null) ...[
+                      Icon(kindIcon, size: 16, color: C.grey),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: unread > 0 ? C.text : C.grey,
+                            fontWeight: unread > 0 ? FontWeight.w500 : FontWeight.w400,
+                          )),
+                    ),
+                    if (unread > 0)
+                      Container(
+                        margin: const EdgeInsets.only(left: 8),
+                        constraints: const BoxConstraints(minWidth: 22),
+                        height: 22,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(color: C.brand, borderRadius: BorderRadius.circular(11)),
+                        child: Text(unread > 29 ? '29+' : '$unread',
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                      ),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
         );
       },
     );

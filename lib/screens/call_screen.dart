@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -137,7 +138,9 @@ class _CallScreenState extends State<CallScreen> {
   @override
   Widget build(BuildContext context) {
     final showRemoteVideo = widget.video && hasRemote && connected;
-    return PopScope(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: darkSystemBars,
+      child: PopScope(
       canPop: false,
       child: Scaffold(
         backgroundColor: C.callBg,
@@ -221,7 +224,7 @@ class _CallScreenState extends State<CallScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 
   Widget _infoPanel() {

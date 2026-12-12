@@ -41,7 +41,7 @@ if "checkReleaseBuilds" not in g2:
         lint = "\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n"
     else:
         lint = "\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n"
-    g2 = re.sub(r"(\nandroid\s*\{\n)", lambda mo: mo.group(1) + lint, g2, count=1)
+    g2 = re.sub(r"^(android\s*\{[ \t]*\n)", lambda mo: mo.group(1) + lint, g2, count=1, flags=re.M)
     if "checkReleaseBuilds" not in g2:
         sys.exit("lint bloğu eklenemedi")
 gradle.write_text(g2)
@@ -57,3 +57,29 @@ print("Manifest:\n", m)
 print("Gradle SDK satırları:", [l for l in g2.splitlines() if "Sdk" in l])
 if "RECORD_AUDIO" not in m:
     sys.exit("İzinler eklenemedi")
+
+# 3) Liyos logosu (eski tip + uyarlanabilir ikon)
+import shutil
+res = android / "app" / "src" / "main" / "res"
+icons = root / "tool" / "icons" / "res"
+for d in icons.iterdir():
+    target = res / d.name
+    target.mkdir(parents=True, exist_ok=True)
+    for f in d.iterdir():
+        shutil.copy(f, target / f.name)
+anydpi = res / "mipmap-anydpi-v26"
+anydpi.mkdir(parents=True, exist_ok=True)
+xml = """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>
+"""
+(anydpi / "ic_launcher.xml").write_text(xml)
+(anydpi / "ic_launcher_round.xml").write_text(xml)
+m = manifest.read_text()
+if "android:roundIcon" not in m:
+    m = m.replace('android:icon="@mipmap/ic_launcher"',
+                  'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
+    manifest.write_text(m)
+print("İkonlar kopyalandı:", sorted(p.name for p in res.iterdir()))

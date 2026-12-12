@@ -8,6 +8,7 @@ class Session {
   static String? pendingFamilyId;
   static String name = '';
   static String role = 'child';
+  static final Map<String, int> lastRead = {};
 
   static String get uid => FirebaseAuth.instance.currentUser!.uid;
   static bool get isParent => role == 'parent';
@@ -21,6 +22,17 @@ class Session {
     pendingFamilyId = p.getString('pendingFamilyId');
     name = p.getString('name') ?? '';
     role = p.getString('role') ?? 'child';
+    for (final k in p.getKeys()) {
+      if (k.startsWith('read_')) lastRead[k.substring(5)] = p.getInt(k) ?? 0;
+    }
+  }
+
+  /// Bu sohbetteki mesajlar okundu sayılsın (okunmamış rozeti için).
+  static Future<void> markRead(String chatId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    lastRead[chatId] = now;
+    final p = await SharedPreferences.getInstance();
+    await p.setInt('read_$chatId', now);
   }
 
   static Future<void> save({required String fid, required String n, required String r}) async {
@@ -48,6 +60,7 @@ class Session {
   static Future<void> clear() async {
     final p = await SharedPreferences.getInstance();
     await p.clear();
+    lastRead.clear();
     familyId = null;
     pendingFamilyId = null;
     name = '';

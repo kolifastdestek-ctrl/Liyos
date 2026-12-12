@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/call_service.dart';
 import '../services/ringtone.dart';
@@ -77,7 +78,9 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: darkSystemBars,
+      child: PopScope(
       canPop: false,
       child: Scaffold(
         backgroundColor: C.callBg,
@@ -105,7 +108,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 
   Widget _btn(IconData icon, String label, Color color, VoidCallback onTap) {
