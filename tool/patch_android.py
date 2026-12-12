@@ -35,6 +35,15 @@ g2 = g.replace("flutter.minSdkVersion", "24")
 g2 = re.sub(r"minSdkVersion\s+\d+", "minSdkVersion 24", g2)
 g2 = re.sub(r"compileSdk\s*=\s*[^\n]+", "compileSdk = 37", g2)
 g2 = re.sub(r"compileSdkVersion\s+[^\n]+", "compileSdkVersion 37", g2)
+# Lint (kod kontrol) SDK 37'yi tanımadığı için çöküyor: release'te kapat
+if "checkReleaseBuilds" not in g2:
+    if gradle.suffix == ".kts":
+        lint = "\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n"
+    else:
+        lint = "\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n"
+    g2 = re.sub(r"(\nandroid\s*\{\n)", lambda mo: mo.group(1) + lint, g2, count=1)
+    if "checkReleaseBuilds" not in g2:
+        sys.exit("lint bloğu eklenemedi")
 gradle.write_text(g2)
 
 # Gradle eklentisi bu SDK'yı "test edilmemiş" diye reddetmesin
