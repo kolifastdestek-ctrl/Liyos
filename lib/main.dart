@@ -16,11 +16,11 @@ Future<void> main() async {
     await FirebaseAuth.instance.signInAnonymously();
   }
   await Session.load();
-  runApp(const AilemApp());
+  runApp(const LiyosApp());
 }
 
-class AilemApp extends StatelessWidget {
-  const AilemApp({super.key});
+class LiyosApp extends StatelessWidget {
+  const LiyosApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +33,7 @@ class AilemApp extends StatelessWidget {
       home = const SetupScreen();
     }
     return MaterialApp(
-      title: 'Ailem',
+      title: 'Liyos',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       home: home,

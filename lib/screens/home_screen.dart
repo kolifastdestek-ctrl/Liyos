@@ -93,7 +93,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => AlertDialog(
         title: const Text('Aile kodu'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Kızının tabletinde Ailem\'i aç, "Aileye katıl" de ve bu kodu yaz:',
+          const Text('Kızının tabletinde Liyos\'i aç, "Aileye katıl" de ve bu kodu yaz:',
               style: TextStyle(fontSize: 16)),
           const SizedBox(height: 18),
           SelectableText(familyCode ?? '…',
@@ -133,7 +133,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Ailem'),
+        title: const Text('Liyos'),
         actions: [
           if (Session.isParent)
             IconButton(

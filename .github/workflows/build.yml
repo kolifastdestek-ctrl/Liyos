@@ -27,7 +27,7 @@ jobs:
       - name: Android iskeletini oluştur
         run: flutter create --platforms=android --org com.aileuygulama --project-name ailem .
 
-      - name: Ailem ayarlarını uygula
+      - name: Liyos ayarlarını uygula
         run: python3 tool/patch_android.py
 
       - name: Sabit imza anahtarı (güncellemeler üstüne kurulsun diye)
@@ -41,17 +41,17 @@ jobs:
         run: flutter build apk --release
 
       - name: Dosya adını düzenle
-        run: cp build/app/outputs/flutter-apk/app-release.apk Ailem.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk Liyos.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Ailem-APK
-          path: Ailem.apk
+          name: Liyos-APK
+          path: Liyos.apk
 
       - name: İndirme sayfasına koy
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Ailem v1.0.${{ github.run_number }}
-          body: Telefondan bu sayfadaki Ailem.apk dosyasına dokunup indir ve kur.
-          files: Ailem.apk
+          name: Liyos v1.0.${{ github.run_number }}
+          body: Telefondan bu sayfadaki Liyos.apk dosyasına dokunup indir ve kur.
+          files: Liyos.apk

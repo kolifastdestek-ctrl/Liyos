@@ -126,7 +126,7 @@ class _SetupScreenState extends State<SetupScreen> {
                     child: const Icon(Icons.home_rounded, color: Colors.white, size: 52),
                   ),
                   const SizedBox(height: 20),
-                  const Text('Ailem',
+                  const Text('Liyos',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 36, fontWeight: FontWeight.w800, color: C.text)),
                   const SizedBox(height: 6),

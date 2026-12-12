@@ -1,4 +1,4 @@
-# Ailem
+# Liyos
 
 Sadece aileye açık mesajlaşma ve arama uygulaması (Android).
 
@@ -8,13 +8,13 @@ Sadece aileye açık mesajlaşma ve arama uygulaması (Android).
 
 ## APK nereden indirilir?
 
-Her yüklemeden sonra GitHub uygulamayı otomatik derler. Deponun **Releases** bölümündeki en son sürümde bulunan **Ailem.apk** dosyasını telefondan indirip kurabilirsin.
+Her yüklemeden sonra GitHub uygulamayı otomatik derler. Deponun **Releases** bölümündeki en son sürümde bulunan **Liyos.apk** dosyasını telefondan indirip kurabilirsin.
 
 ## İlk kurulum
 
-1. Ebeveyn telefonunda Ailem'i aç, **Yeni aile kur** seçeneğine dokun ve adını yaz.
+1. Ebeveyn telefonunda Liyos'u aç, **Yeni aile kur** seçeneğine dokun ve adını yaz.
 2. Sağ üstteki kişi ekle düğmesine dokunup 6 haneli aile kodunu al.
-3. Çocuğun tabletinde Ailem'i aç, **Aileye katıl** seçeneğine dokun, adını ve kodu yaz.
+3. Çocuğun tabletinde Liyos'u aç, **Aileye katıl** seçeneğine dokun, adını ve kodu yaz.
 4. Ebeveyn telefonunda çıkan isteği **Onayla**.
 
 ## Bilinen sınırlar (v1)

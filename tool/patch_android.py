@@ -1,4 +1,4 @@
-"""flutter create ile üretilen Android iskeletine Ailem ayarlarını uygular."""
+"""flutter create ile üretilen Android iskeletine Liyos ayarlarını uygular."""
 import pathlib
 import re
 import sys
@@ -23,7 +23,7 @@ lines = "".join(
 )
 lines += '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
 m = re.sub(r"(<manifest[^>]*>\n?)", lambda mo: mo.group(1) + lines, m, count=1)
-m = re.sub(r'android:label="[^"]*"', 'android:label="Ailem"', m, count=1)
+m = re.sub(r'android:label="[^"]*"', 'android:label="Liyos"', m, count=1)
 manifest.write_text(m)
 
 # 2) minSdk
