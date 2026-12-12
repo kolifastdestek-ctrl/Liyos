@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberDoc(fid) {
+      return /databases/$(database)/documents/families/$(fid)/members/$(request.auth.uid);
+    }
+
+    // Onaylanmış aile üyesi mi?
+    function isMember(fid) {
+      return signedIn() && exists(memberDoc(fid)) && get(memberDoc(fid)).data.approved == true;
+    }
+
+    // Aileyi kuran ebeveyn mi?
+    function isParent(fid) {
+      return signedIn() &&
+        get(/databases/$(database)/documents/families/$(fid)).data.parentUid == request.auth.uid;
+    }
+
+    // Aile kodu -> aile eşlemesi
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn();
+    }
+
+    match /families/{fid} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.parentUid == request.auth.uid;
+
+      match /members/{uid} {
+        allow get: if request.auth.uid == uid || isMember(fid);
+        allow list: if isMember(fid);
+        // Katılan kişi kendini "onaysız" ekler; ebeveyn kendini onaylı ekler.
+        allow create: if request.auth.uid == uid &&
+          (request.resource.data.approved == false || isParent(fid));
+        // Onaylama, reddetme ve çıkarma sadece ebeveynde.
+        allow update, delete: if isParent(fid);
+      }
+
+      match /chats/{chatId}/messages/{msgId} {
+        allow read: if isMember(fid) && chatId.matches('.*' + request.auth.uid + '.*');
+        allow create: if isMember(fid) &&
+          request.resource.data.from == request.auth.uid &&
+          chatId.matches('.*' + request.auth.uid + '.*');
+      }
+
+      match /calls/{callId} {
+        allow read, write: if isMember(fid);
+        match /{sub}/{doc} {
+          allow read, write: if isMember(fid);
+        }
+      }
+    }
+  }
+}

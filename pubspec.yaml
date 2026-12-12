@@ -1,0 +1,28 @@
+name: ailem
+description: Sadece aileye açık mesajlaşma ve görüntülü arama uygulaması.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  firebase_core:
+  firebase_auth:
+  cloud_firestore:
+  flutter_webrtc:
+  image_picker:
+  record:
+  audioplayers:
+  path_provider:
+  shared_preferences:
+  permission_handler:
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
