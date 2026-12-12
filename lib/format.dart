@@ -44,4 +44,12 @@ class Fmt {
   }
 
   static String secs(int s) => '${s ~/ 60}:${_two(s % 60)}';
+
+  /// "son görülme" metni: bugün 14:05, dün 09:12, 03.12.2026 18:40
+  static String lastSeen(DateTime d) {
+    final n = daysAgo(d);
+    if (n <= 0) return 'bugün ${hm(d)}';
+    if (n == 1) return 'dün ${hm(d)}';
+    return '${_two(d.day)}.${_two(d.month)}.${d.year} ${hm(d)}';
+  }
 }

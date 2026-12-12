@@ -6,15 +6,39 @@ import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../format.dart';
 import '../services/call_service.dart';
+import '../services/chat_state.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'call_screen.dart';
+
+const _emojiSet =
+    '😀😃😄😁😆😅😂🤣😊😇🙂😉😍🥰😘😗😋😛😜🤪🤗🤭🤔😐😏😴😷🤒🥳😎🤓😕😟😢😭😤😡🥺😱😨🤯'
+    '👍👎👏🙌🙏💪👋✌️🤞🤟❤️🧡💛💚💙💜🖤💔💕💖💗🌹🌸🌞⭐✨🌈☁️🎈🎉🎁🎂🍕🍔🍟🍦🍪🍎🍌🍓'
+    '🐶🐱🐰🐼🦄🐥🐢🦋⚽🎮🎵📷🏠🚗✈️';
+
+const _reactionSet = ['❤️', '😂', '😮', '😢', '👍', '🙏'];
+
+const _tickBlue = Color(0xFF53BDEB);
+
+String _previewOf(Map<String, dynamic> m) {
+  switch (m['type']) {
+    case 'image':
+      final t = (m['text'] as String?) ?? '';
+      return t.isEmpty ? '📷 Fotoğraf' : '📷 $t';
+    case 'voice':
+      return '🎤 Sesli mesaj (${Fmt.secs((m['seconds'] as num?)?.toInt() ?? 0)})';
+    default:
+      return (m['text'] as String?) ?? '';
+  }
+}
 
 class ChatScreen extends StatefulWidget {
   final String peerUid;
@@ -31,32 +55,76 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final textCtrl = TextEditingController();
   final focus = FocusNode();
-  late final String chatId = Session.chatIdWith(widget.peerUid);
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> stream =
-      messages.orderBy('createdAt', descending: true).limit(200).snapshots();
   final recorder = AudioRecorder();
-  bool recording = false;
-  bool sending = false;
-  int recordSeconds = 0;
-  Timer? recordTimer;
-  static const maxRecordSeconds = 60;
-
+  late final String chatId = Session.chatIdWith(widget.peerUid);
   late final CollectionReference<Map<String, dynamic>> messages =
       Session.family.collection('chats').doc(chatId).collection('messages');
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> stream =
+      messages.orderBy('createdAt', descending: true).limit(200).snapshots();
+
+  StreamSubscription? stateSub;
+  StreamSubscription? presSub;
+  Timer? uiTimer;
+  Timer? recordTimer;
+
+  bool recording = false;
+  bool sending = false;
+  bool showEmoji = false;
+  bool foreground = true;
+  int recordSeconds = 0;
+  static const maxRecordSeconds = 60;
+
+  int peerRead = 0;
+  int peerDeliv = 0;
+  int myRead = 0;
+  int lastMarked = 0;
+  DateTime? peerTyping;
+  DateTime? peerSeen;
+  bool peerOnline = false;
+  DateTime? lastTypingSent;
+
+  Set<String> hidden = {};
+  Map<String, dynamic>? replyTo;
 
   @override
   void initState() {
     super.initState();
-    textCtrl.addListener(() => setState(() {}));
-    Session.markRead(chatId);
+    WidgetsBinding.instance.addObserver(this);
+    textCtrl.addListener(_onTextChanged);
+    stateSub = ChatState.chatRef(chatId).snapshots().listen((s) {
+      if (!mounted) return;
+      final d = s.data() ?? <String, dynamic>{};
+      setState(() {
+        peerRead = ChatState.ms(d['read_${widget.peerUid}']);
+        peerDeliv = ChatState.ms(d['deliv_${widget.peerUid}']);
+        myRead = ChatState.ms(d['read_${Session.uid}']);
+        peerTyping = ChatState.time(d['typing_${widget.peerUid}']);
+      });
+    }, onError: (_) {});
+    presSub = ChatState.presenceRef(widget.peerUid).snapshots().listen((s) {
+      if (!mounted) return;
+      final d = s.data();
+      setState(() {
+        peerSeen = ChatState.time(d?['seen']);
+        peerOnline = d?['online'] == true;
+      });
+    }, onError: (_) {});
+    uiTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted) setState(() {});
+    });
+    _loadHidden();
   }
 
   @override
   void dispose() {
-    Session.markRead(chatId);
+    WidgetsBinding.instance.removeObserver(this);
+    ChatState.setTyping(chatId, false);
+    stateSub?.cancel();
+    presSub?.cancel();
+    uiTimer?.cancel();
     recordTimer?.cancel();
     recorder.dispose();
     textCtrl.dispose();
@@ -64,9 +132,47 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    foreground = state == AppLifecycleState.resumed;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadHidden() async {
+    final p = await SharedPreferences.getInstance();
+    final l = p.getStringList('hidden_$chatId');
+    if (l != null && mounted) setState(() => hidden = l.toSet());
+  }
+
+  Future<void> _hide(String id) async {
+    setState(() => hidden = {...hidden, id});
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('hidden_$chatId', hidden.toList());
+  }
+
+  void _onTextChanged() {
+    if (mounted) setState(() {});
+    final has = textCtrl.text.trim().isNotEmpty;
+    final now = DateTime.now();
+    if (has && (lastTypingSent == null || now.difference(lastTypingSent!).inSeconds >= 3)) {
+      lastTypingSent = now;
+      ChatState.setTyping(chatId, true);
+    } else if (!has && lastTypingSent != null) {
+      lastTypingSent = null;
+      ChatState.setTyping(chatId, false);
+    }
+  }
+
+  // ───────────────────────── gönderme
+
   Future<void> _send(Map<String, dynamic> data) async {
+    final r = replyTo;
+    if (r != null && mounted) setState(() => replyTo = null);
+    lastTypingSent = null;
+    ChatState.setTyping(chatId, false);
     await messages.add({
       ...data,
+      if (r != null) 'replyTo': r,
       'from': Session.uid,
       'createdAt': FieldValue.serverTimestamp(),
     });
@@ -79,17 +185,54 @@ class _ChatScreenState extends State<ChatScreen> {
     await _send({'type': 'text', 'text': t});
   }
 
+  Future<String?> _captionDialog(Uint8List bytes) {
+    final c = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        contentPadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.memory(bytes, height: 260, fit: BoxFit.contain),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: c,
+            maxLines: 2,
+            minLines: 1,
+            decoration: const InputDecoration(hintText: 'Başlık ekle…', filled: false),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('İptal')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, c.text.trim()),
+            child: const Text('Gönder', style: TextStyle(fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _pickPhoto(ImageSource source) async {
-    final file = await ImagePicker().pickImage(source: source, maxWidth: 1024, maxHeight: 1024, imageQuality: 55);
+    final file = await ImagePicker().pickImage(source: source, maxWidth: 1024, maxHeight: 1024, imageQuality: 50);
     if (file == null) return;
     final bytes = await file.readAsBytes();
-    if (bytes.length > 700 * 1024) {
+    if (bytes.length > 600 * 1024) {
       _toast('Fotoğraf çok büyük');
       return;
     }
+    if (!mounted) return;
+    final caption = await _captionDialog(bytes);
+    if (caption == null) return;
     setState(() => sending = true);
     try {
-      await _send({'type': 'image', 'data': base64Encode(bytes)});
+      await _send({
+        'type': 'image',
+        'data': base64Encode(bytes),
+        if (caption.isNotEmpty) 'text': caption,
+      });
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -152,111 +295,191 @@ class _ChatScreenState extends State<ChatScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  // ───────────────────────── mesaj işlemleri
+
+  Future<void> _react(String targetId, String emoji) async {
+    try {
+      await messages.add({
+        'type': 'reaction',
+        'target': targetId,
+        'emoji': emoji,
+        'from': Session.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {}
+  }
+
+  void _startReply(String id, Map<String, dynamic> m) {
+    setState(() {
+      replyTo = {'id': id, 'from': m['from'], 'text': _previewOf(m)};
+      showEmoji = false;
+    });
+    focus.requestFocus();
+  }
+
+  void _onLongPress(String id, Map<String, dynamic> m, String? myReaction) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+            margin: const EdgeInsets.only(top: 10, bottom: 8),
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(color: const Color(0xFFD1D7DB), borderRadius: BorderRadius.circular(2)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (final e in _reactionSet)
+                  InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _react(id, myReaction == e ? '' : e);
+                    },
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: myReaction == e ? C.navPill : Colors.transparent,
+                      ),
+                      child: Text(e, style: const TextStyle(fontSize: 27)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.reply_rounded),
+            title: const Text('Yanıtla'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _startReply(id, m);
+            },
+          ),
+          if (m['type'] == 'text')
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Kopyala'),
+              onTap: () {
+                Navigator.pop(ctx);
+                Clipboard.setData(ClipboardData(text: (m['text'] as String?) ?? ''));
+                _toast('Kopyalandı');
+              },
+            ),
+          ListTile(
+            leading: const Icon(Icons.delete_outline_rounded, color: C.red),
+            title: const Text('Benden sil', style: TextStyle(color: C.red)),
+            onTap: () {
+              Navigator.pop(ctx);
+              _hide(id);
+            },
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  }
+
+  // ───────────────────────── emoji
+
+  void _toggleEmoji() {
+    if (showEmoji) {
+      setState(() => showEmoji = false);
+      focus.requestFocus();
+    } else {
+      focus.unfocus();
+      setState(() => showEmoji = true);
+    }
+  }
+
+  void _insertEmoji(String e) {
+    final t = textCtrl.text;
+    final sel = textCtrl.selection;
+    final start = sel.isValid ? sel.start : t.length;
+    final end = sel.isValid ? sel.end : t.length;
+    textCtrl.value = TextEditingValue(
+      text: t.replaceRange(start, end, e),
+      selection: TextSelection.collapsed(offset: start + e.length),
+    );
+  }
+
+  void _backspaceEmoji() {
+    final chars = textCtrl.text.characters;
+    if (chars.isEmpty) return;
+    final next = chars.skipLast(1).toString();
+    textCtrl.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+  }
+
+  Widget _emojiPanel() {
+    final list = _emojiSet.characters.toList();
+    return Container(
+      height: 270,
+      color: Colors.white,
+      child: SafeArea(
+        top: false,
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 6, 0),
+            child: Row(children: [
+              const Text('Emoji', style: TextStyle(fontSize: 14, color: C.grey, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              IconButton(
+                icon: const Icon(Icons.backspace_outlined, color: C.icon),
+                onPressed: _backspaceEmoji,
+              ),
+            ]),
+          ),
+          Expanded(
+            child: GridView.count(
+              crossAxisCount: 8,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              children: [
+                for (final e in list)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _insertEmoji(e),
+                    child: Center(child: Text(e, style: const TextStyle(fontSize: 26))),
+                  ),
+              ],
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 
   // ───────────────────────── ekran
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: C.chatBg,
-      appBar: AppBar(
-        titleSpacing: 0,
-        leadingWidth: 40,
-        title: Row(children: [
-          Avatar(id: widget.peerUid, name: widget.peerName, size: 40),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(widget.peerName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: C.text)),
-              Text(widget.peerSubtitle,
-                  maxLines: 1, style: const TextStyle(fontSize: 13, color: C.grey, fontWeight: FontWeight.w400)),
-            ]),
-          ),
-        ]),
-        actions: [
-          IconButton(
-              tooltip: 'Görüntülü ara',
-              icon: const Icon(Icons.videocam_outlined, size: 27),
-              onPressed: () => _startCall(true)),
-          IconButton(
-              tooltip: 'Sesli ara', icon: const Icon(Icons.call_outlined, size: 24), onPressed: () => _startCall(false)),
-          const SizedBox(width: 6),
-        ],
-        bottom: const PreferredSize(
-          preferredSize: Size.fromHeight(1),
-          child: Divider(height: 1),
-        ),
-      ),
-      body: Stack(
-        children: [
-          const Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: DoodlePainter()))),
-          Column(
-            children: [
-              Expanded(
-                child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                  stream: stream,
-                  builder: (context, snap) {
-                    if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: C.brand));
-                    final docs = snap.data!.docs;
-                    if (docs.isEmpty) {
-                      return ListView(
-                        reverse: true,
-                        padding: const EdgeInsets.all(16),
-                        children: [
-                          const SizedBox(height: 8),
-                          Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                              child: Text('${widget.peerName} ile ilk mesajını yaz 👋',
-                                  style: const TextStyle(fontSize: 14, color: C.grey)),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          const _NoticeChip(),
-                        ],
-                      );
-                    }
-                    return ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
-                      itemCount: docs.length,
-                      itemBuilder: (context, i) {
-                        final d = docs[i].data();
-                        final older = i + 1 < docs.length ? docs[i + 1].data() : null;
-                        final when = _timeOf(d);
-                        final olderWhen = older == null ? null : _timeOf(older);
-                        final newDay = olderWhen == null || !Fmt.sameDay(when, olderWhen);
-                        final tail = older == null || older['from'] != d['from'] || newDay;
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (older == null) const _NoticeChip(),
-                            if (newDay) _DayChip(Fmt.dayLabel(when)),
-                            _Bubble(
-                              data: d,
-                              id: docs[i].id,
-                              mine: d['from'] == Session.uid,
-                              tail: tail,
-                              time: Fmt.hm(when),
-                              pending: docs[i].metadata.hasPendingWrites,
-                            ),
-                          ],
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-              _inputBar(),
-            ],
-          ),
-        ],
-      ),
-    );
+  (String, bool) _status() {
+    final t = peerTyping;
+    if (t != null && DateTime.now().difference(t).inSeconds < 6) return ('yazıyor…', true);
+    final seen = peerSeen;
+    if (seen == null) return (widget.peerSubtitle, false);
+    if (peerOnline && DateTime.now().difference(seen).inSeconds < 75) return ('çevrimiçi', true);
+    return ('son görülme ${Fmt.lastSeen(seen)}', false);
+  }
+
+  void _maybeMarkRead(List<QueryDocumentSnapshot<Map<String, dynamic>>> all) {
+    if (!foreground) return;
+    for (final d in all) {
+      final m = d.data();
+      if (m['from'] != widget.peerUid) continue;
+      final t = m['createdAt'];
+      if (t is! Timestamp) continue;
+      final ms = t.millisecondsSinceEpoch;
+      if (ms > lastMarked && ms > myRead) {
+        lastMarked = ms;
+        ChatState.markRead(chatId, ms);
+      }
+      break;
+    }
   }
 
   static DateTime _timeOf(Map<String, dynamic> d) {
@@ -264,10 +487,195 @@ class _ChatScreenState extends State<ChatScreen> {
     return t is Timestamp ? t.toDate() : DateTime.now();
   }
 
+  @override
+  Widget build(BuildContext context) {
+    final status = _status();
+    return PopScope(
+      canPop: !showEmoji,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && showEmoji) setState(() => showEmoji = false);
+      },
+      child: Scaffold(
+        backgroundColor: C.chatBg,
+        appBar: AppBar(
+          titleSpacing: 0,
+          leadingWidth: 40,
+          title: Row(children: [
+            Avatar(id: widget.peerUid, name: widget.peerName, size: 40),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(widget.peerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: C.text)),
+                Text(status.$1,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13, color: status.$2 ? C.brand : C.grey, fontWeight: FontWeight.w400)),
+              ]),
+            ),
+          ]),
+          actions: [
+            IconButton(
+                tooltip: 'Görüntülü ara',
+                icon: const Icon(Icons.videocam_outlined, size: 27),
+                onPressed: () => _startCall(true)),
+            IconButton(
+                tooltip: 'Sesli ara',
+                icon: const Icon(Icons.call_outlined, size: 24),
+                onPressed: () => _startCall(false)),
+            const SizedBox(width: 6),
+          ],
+          bottom: const PreferredSize(
+            preferredSize: Size.fromHeight(1),
+            child: Divider(height: 1),
+          ),
+        ),
+        body: Stack(
+          children: [
+            const Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: DoodlePainter()))),
+            Column(
+              children: [
+                Expanded(child: _messageList()),
+                if (replyTo != null) _replyBar(),
+                _inputBar(),
+                if (showEmoji) _emojiPanel(),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _messageList() {
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: stream,
+      builder: (context, snap) {
+        if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: C.brand));
+        final all = snap.data!.docs;
+        _maybeMarkRead(all);
+
+        // Tepkiler: hedef mesaj -> (kişi -> emoji). Eskiden yeniye işlenir.
+        final reactions = <String, Map<String, String>>{};
+        for (final d in all.reversed) {
+          final m = d.data();
+          if (m['type'] != 'reaction') continue;
+          final target = m['target'] as String?;
+          if (target == null) continue;
+          final from = (m['from'] as String?) ?? '';
+          final e = (m['emoji'] as String?) ?? '';
+          final map = reactions.putIfAbsent(target, () => <String, String>{});
+          if (e.isEmpty) {
+            map.remove(from);
+          } else {
+            map[from] = e;
+          }
+        }
+        final docs = all.where((d) => d.data()['type'] != 'reaction' && !hidden.contains(d.id)).toList();
+
+        if (docs.isEmpty) {
+          return ListView(
+            reverse: true,
+            padding: const EdgeInsets.all(16),
+            children: [
+              const SizedBox(height: 8),
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
+                  child: Text('${widget.peerName} ile ilk mesajını yaz 👋',
+                      style: const TextStyle(fontSize: 14, color: C.grey)),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const _NoticeChip(),
+            ],
+          );
+        }
+        return ListView.builder(
+          reverse: true,
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+          itemCount: docs.length,
+          itemBuilder: (context, i) {
+            final doc = docs[i];
+            final d = doc.data();
+            final older = i + 1 < docs.length ? docs[i + 1].data() : null;
+            final when = _timeOf(d);
+            final olderWhen = older == null ? null : _timeOf(older);
+            final newDay = olderWhen == null || !Fmt.sameDay(when, olderWhen);
+            final tail = older == null || older['from'] != d['from'] || newDay;
+            final mine = d['from'] == Session.uid;
+            final ts = d['createdAt'];
+            final ms = ts is Timestamp ? ts.millisecondsSinceEpoch : 0;
+            final ticks = (doc.metadata.hasPendingWrites || ms == 0)
+                ? 0
+                : (ms <= peerRead ? 3 : (ms <= peerDeliv ? 2 : 1));
+            final rx = reactions[doc.id] ?? const <String, String>{};
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (older == null) const _NoticeChip(),
+                if (newDay) _DayChip(Fmt.dayLabel(when)),
+                _Bubble(
+                  data: d,
+                  id: doc.id,
+                  mine: mine,
+                  tail: tail,
+                  time: Fmt.hm(when),
+                  ticks: mine ? ticks : -1,
+                  peerName: widget.peerName,
+                  reactions: rx,
+                  onLongPress: () => _onLongPress(doc.id, d, rx[Session.uid]),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _replyBar() {
+    final r = replyTo!;
+    final fromMe = r['from'] == Session.uid;
+    final bar = fromMe ? C.green : const Color(0xFF9B59B6);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: bar, width: 5))),
+          padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(fromMe ? 'Sen' : widget.peerName,
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: bar)),
+                Text((r['text'] as String?) ?? '',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14, color: C.grey)),
+              ]),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 20, color: C.icon),
+              onPressed: () => setState(() => replyTo = null),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Widget _inputBar() {
     final hasText = textCtrl.text.trim().isNotEmpty;
     return SafeArea(
       top: false,
+      bottom: !showEmoji,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
         child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -313,9 +721,9 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _typingRow(bool hasText) {
     return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
       IconButton(
-        tooltip: 'Klavye',
-        icon: const Icon(Icons.emoji_emotions_outlined, color: C.icon),
-        onPressed: () => focus.requestFocus(),
+        tooltip: 'Emoji',
+        icon: Icon(showEmoji ? Icons.keyboard_alt_outlined : Icons.emoji_emotions_outlined, color: C.icon),
+        onPressed: _toggleEmoji,
       ),
       Expanded(
         child: TextField(
@@ -325,6 +733,9 @@ class _ChatScreenState extends State<ChatScreen> {
           maxLines: 5,
           textCapitalization: TextCapitalization.sentences,
           style: const TextStyle(fontSize: 17, color: C.text),
+          onTap: () {
+            if (showEmoji) setState(() => showEmoji = false);
+          },
           decoration: const InputDecoration(
             hintText: 'Mesaj',
             hintStyle: TextStyle(color: C.grey, fontSize: 17),
@@ -477,74 +888,160 @@ class _Bubble extends StatelessWidget {
   final bool mine;
   final bool tail;
   final String time;
-  final bool pending;
+
+  /// -1: karşıdan gelen mesaj, 0: gönderiliyor, 1: gönderildi, 2: iletildi, 3: okundu
+  final int ticks;
+  final String peerName;
+  final Map<String, String> reactions;
+  final VoidCallback onLongPress;
   const _Bubble({
     required this.data,
     required this.id,
     required this.mine,
     required this.tail,
     required this.time,
-    required this.pending,
+    required this.ticks,
+    required this.peerName,
+    required this.reactions,
+    required this.onLongPress,
   });
 
   static final Map<String, Uint8List> _imageCache = {};
 
   Widget _meta(Color color) {
+    IconData? icon;
+    var c = color;
+    if (ticks == 0) {
+      icon = Icons.schedule;
+    } else if (ticks == 1) {
+      icon = Icons.done;
+    } else if (ticks == 2) {
+      icon = Icons.done_all;
+    } else if (ticks == 3) {
+      icon = Icons.done_all;
+      c = _tickBlue;
+    }
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Text(time, style: TextStyle(fontSize: 11.5, color: color)),
-      if (mine) ...[
+      if (icon != null) ...[
         const SizedBox(width: 3),
-        Icon(pending ? Icons.schedule : Icons.done, size: 15, color: color),
+        Icon(icon, size: 16, color: c),
       ],
     ]);
+  }
+
+  Widget? _quote() {
+    final r = data['replyTo'];
+    if (r is! Map) return null;
+    final fromMe = r['from'] == Session.uid;
+    final bar = fromMe ? C.green : const Color(0xFF9B59B6);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0x14000000),
+          border: Border(left: BorderSide(color: bar, width: 4)),
+        ),
+        padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(fromMe ? 'Sen' : peerName,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: bar)),
+          Text((r['text'] as String?) ?? '',
+              maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, color: C.grey)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _reactionChip() {
+    final counts = <String, int>{};
+    for (final e in reactions.values) {
+      counts[e] = (counts[e] ?? 0) + 1;
+    }
+    final total = reactions.length;
+    return Transform.translate(
+      offset: const Offset(0, -7),
+      child: Container(
+        margin: EdgeInsets.only(left: mine ? 0 : 14, right: mine ? 14 : 0),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          boxShadow: const [BoxShadow(color: Color(0x22000000), blurRadius: 2, offset: Offset(0, 1))],
+        ),
+        child: Text(
+          counts.keys.join('') + (total > 1 ? ' $total' : ''),
+          style: const TextStyle(fontSize: 14, color: C.icon),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     const metaColor = Color(0xFF667781);
+    final caption = (data['text'] as String?) ?? '';
     Widget content;
     switch (data['type']) {
       case 'image':
         final bytes = _imageCache.putIfAbsent(id, () => base64Decode(data['data'] as String));
         content = Padding(
           padding: const EdgeInsets.all(3),
-          child: GestureDetector(
-            onTap: () => Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => Scaffold(
-                backgroundColor: Colors.black,
-                appBar: AppBar(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            GestureDetector(
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => Scaffold(
                   backgroundColor: Colors.black,
-                  foregroundColor: Colors.white,
-                  iconTheme: const IconThemeData(color: Colors.white),
+                  appBar: AppBar(
+                    backgroundColor: Colors.black,
+                    foregroundColor: Colors.white,
+                    iconTheme: const IconThemeData(color: Colors.white),
+                  ),
+                  body: Center(child: InteractiveViewer(child: Image.memory(bytes))),
                 ),
-                body: Center(child: InteractiveViewer(child: Image.memory(bytes))),
-              ),
-            )),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(7),
-              child: Stack(children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 320),
-                  child: Image.memory(bytes, width: 250, fit: BoxFit.cover, gaplessPlayback: true),
-                ),
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 7, 4),
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [Color(0x00000000), Color(0x66000000)],
+              )),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Stack(children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 320),
+                    child: Image.memory(bytes, width: 250, fit: BoxFit.cover, gaplessPlayback: true),
+                  ),
+                  if (caption.isEmpty)
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 7, 4),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0x00000000), Color(0x66000000)],
+                          ),
+                        ),
+                        child: _meta(Colors.white),
                       ),
                     ),
-                    child: _meta(Colors.white),
-                  ),
-                ),
-              ]),
+                ]),
+              ),
             ),
-          ),
+            if (caption.isNotEmpty)
+              SizedBox(
+                width: 250,
+                child: Stack(children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(5, 6, 5, 8),
+                    child: Text.rich(TextSpan(
+                      text: caption,
+                      style: const TextStyle(fontSize: 16, color: C.text, height: 1.25),
+                      children: [WidgetSpan(child: SizedBox(width: mine ? 64 : 44, height: 10))],
+                    )),
+                  ),
+                  Positioned(right: 4, bottom: 3, child: _meta(metaColor)),
+                ]),
+              ),
+          ]),
         );
         break;
       case 'voice':
@@ -560,20 +1057,27 @@ class _Bubble extends StatelessWidget {
         );
         break;
       default:
-        final text = (data['text'] as String?) ?? '';
         content = Stack(children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(9, 6, 9, 8),
             child: Text.rich(TextSpan(
-              text: text,
+              text: caption,
               style: const TextStyle(fontSize: 16.5, color: C.text, height: 1.25),
-              children: [
-                WidgetSpan(child: SizedBox(width: mine ? 64 : 44, height: 10)),
-              ],
+              children: [WidgetSpan(child: SizedBox(width: mine ? 64 : 44, height: 10))],
             )),
           ),
           Positioned(right: 8, bottom: 4, child: _meta(metaColor)),
         ]);
+    }
+
+    final quote = _quote();
+    if (quote != null) {
+      content = IntrinsicWidth(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          Padding(padding: const EdgeInsets.fromLTRB(4, 4, 4, 0), child: quote),
+          content,
+        ]),
+      );
     }
 
     return Padding(
@@ -582,12 +1086,23 @@ class _Bubble extends StatelessWidget {
         alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
-          child: CustomPaint(
-            painter: _BubblePainter(color: mine ? C.bubbleOut : Colors.white, mine: mine, tail: tail),
-            child: Padding(
-              padding: EdgeInsets.only(left: mine ? 0 : _BubblePainter.t, right: mine ? _BubblePainter.t : 0),
-              child: content,
-            ),
+          child: Column(
+            crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onLongPress: onLongPress,
+                child: CustomPaint(
+                  painter: _BubblePainter(color: mine ? C.bubbleOut : Colors.white, mine: mine, tail: tail),
+                  child: Padding(
+                    padding:
+                        EdgeInsets.only(left: mine ? 0 : _BubblePainter.t, right: mine ? _BubblePainter.t : 0),
+                    child: content,
+                  ),
+                ),
+              ),
+              if (reactions.isNotEmpty) _reactionChip(),
+            ],
           ),
         ),
       ),
@@ -691,7 +1206,7 @@ class _VoicePlayerState extends State<_VoicePlayer> {
                       margin: const EdgeInsets.symmetric(horizontal: 1),
                       height: _bars[i],
                       decoration: BoxDecoration(
-                        color: i < played ? const Color(0xFF34B7F1) : const Color(0xFFADB5BA),
+                        color: i < played ? _tickBlue : const Color(0xFFADB5BA),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),

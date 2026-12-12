@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../format.dart';
 import '../services/call_service.dart';
+import '../services/chat_state.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'call_screen.dart';
@@ -22,10 +23,12 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   StreamSubscription? callSub;
   StreamSubscription? selfSub;
   StreamSubscription? membersSub;
+  Timer? presenceTimer;
+  bool foreground = true;
   final Set<String> shownCalls = {};
   final searchCtrl = TextEditingController();
   String? familyCode;
@@ -37,6 +40,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ChatState.presence(true);
+    presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (foreground) ChatState.presence(true);
+    });
     _listenCalls();
     _watchSelf();
     membersSub = members.where('approved', isEqualTo: true).snapshots().listen((q) {
@@ -96,7 +104,16 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    foreground = state == AppLifecycleState.resumed;
+    ChatState.presence(foreground);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ChatState.presence(false);
+    presenceTimer?.cancel();
     callSub?.cancel();
     selfSub?.cancel();
     membersSub?.cancel();
@@ -642,7 +659,7 @@ class _SheetHandle extends StatelessWidget {
   }
 }
 
-/// Sohbet listesindeki satır: son mesaj, saat ve okunmamış rozeti.
+/// Sohbet listesindeki satır: son mesaj, tik, saat ve okunmamış rozeti.
 class _ChatTile extends StatefulWidget {
   final String peerUid;
   final String peerName;
@@ -662,111 +679,172 @@ class _ChatTile extends StatefulWidget {
 
 class _ChatTileState extends State<_ChatTile> {
   late final String chatId = Session.chatIdWith(widget.peerUid);
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> stream = Session.family
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> msgStream = Session.family
       .collection('chats')
       .doc(chatId)
       .collection('messages')
       .orderBy('createdAt', descending: true)
-      .limit(30)
+      .limit(40)
       .snapshots();
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> stateStream = ChatState.chatRef(chatId).snapshots();
+  int deliveredMarked = 0;
+  int readInit = 0;
 
   @override
   Widget build(BuildContext context) {
-    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: stream,
-      builder: (context, snap) {
-        final docs = snap.data?.docs ?? const [];
-        final last = docs.isEmpty ? null : docs.first.data();
-        final read = Session.lastRead[chatId] ?? 0;
-        var unread = 0;
-        for (final m in docs) {
-          final d = m.data();
-          final t = d['createdAt'];
-          if (d['from'] == widget.peerUid && t is Timestamp && t.millisecondsSinceEpoch > read) unread++;
-        }
-        final ts = last?['createdAt'];
-        final time = ts is Timestamp ? Fmt.listTime(ts.toDate()) : '';
-        final mine = last?['from'] == Session.uid;
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: stateStream,
+      builder: (context, stateSnap) {
+        final sd = stateSnap.data?.data() ?? <String, dynamic>{};
+        final stateLoaded = stateSnap.hasData;
+        final haveMyRead = sd.containsKey('read_${Session.uid}');
+        final myRead = ChatState.ms(sd['read_${Session.uid}']);
+        final myDeliv = ChatState.ms(sd['deliv_${Session.uid}']);
+        final peerRead = ChatState.ms(sd['read_${widget.peerUid}']);
+        final peerDeliv = ChatState.ms(sd['deliv_${widget.peerUid}']);
+        final typingAt = ChatState.time(sd['typing_${widget.peerUid}']);
+        final typingNow = typingAt != null && DateTime.now().difference(typingAt).inSeconds < 6;
 
-        IconData? kindIcon;
-        String preview;
-        switch (last?['type']) {
-          case null:
-            preview = 'Sohbeti başlatmak için dokun';
-            break;
-          case 'image':
-            kindIcon = Icons.photo_camera;
-            preview = 'Fotoğraf';
-            break;
-          case 'voice':
-            kindIcon = Icons.mic;
-            preview = 'Sesli mesaj (${Fmt.secs((last!['seconds'] as num?)?.toInt() ?? 0)})';
-            break;
-          default:
-            preview = (last!['text'] as String?) ?? '';
-        }
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: msgStream,
+          builder: (context, snap) {
+            final docs = snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+            final shown = docs.where((d) => d.data()['type'] != 'reaction').toList();
+            final lastDoc = shown.isEmpty ? null : shown.first;
+            final last = lastDoc?.data();
 
-        return InkWell(
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(children: [
-              Avatar(id: widget.peerUid, name: widget.peerName, size: 54),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Expanded(
-                      child: Text(widget.peerName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: C.text)),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(time,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: unread > 0 ? C.brand : C.grey,
-                          fontWeight: unread > 0 ? FontWeight.w600 : FontWeight.w400,
-                        )),
-                  ]),
-                  const SizedBox(height: 3),
-                  Row(children: [
-                    if (mine && last != null) ...[
-                      const Icon(Icons.done, size: 17, color: C.tick),
-                      const SizedBox(width: 3),
-                    ],
-                    if (kindIcon != null) ...[
-                      Icon(kindIcon, size: 16, color: C.grey),
-                      const SizedBox(width: 4),
-                    ],
-                    Expanded(
-                      child: Text(preview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            color: unread > 0 ? C.text : C.grey,
-                            fontWeight: unread > 0 ? FontWeight.w500 : FontWeight.w400,
-                          )),
-                    ),
-                    if (unread > 0)
-                      Container(
-                        margin: const EdgeInsets.only(left: 8),
-                        constraints: const BoxConstraints(minWidth: 22),
-                        height: 22,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(color: C.brand, borderRadius: BorderRadius.circular(11)),
-                        child: Text(unread > 29 ? '29+' : '$unread',
-                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
-                      ),
-                  ]),
+            // Karşıdan gelen en yeni mesajın sunucu zamanı
+            var newestPeer = 0;
+            for (final d in docs) {
+              final m = d.data();
+              final t = m['createdAt'];
+              if (m['from'] == widget.peerUid && t is Timestamp) {
+                newestPeer = t.millisecondsSinceEpoch;
+                break;
+              }
+            }
+
+            var unread = 0;
+            if (stateLoaded && newestPeer > 0) {
+              if (!haveMyRead) {
+                // İlk geçiş: eski mesajlar okunmuş sayılsın
+                if (readInit < newestPeer) {
+                  readInit = newestPeer;
+                  WidgetsBinding.instance.addPostFrameCallback((_) => ChatState.markRead(chatId, newestPeer));
+                }
+              } else {
+                for (final d in shown) {
+                  final m = d.data();
+                  final t = m['createdAt'];
+                  if (m['from'] == widget.peerUid && t is Timestamp && t.millisecondsSinceEpoch > myRead) unread++;
+                }
+                if (newestPeer > myDeliv && newestPeer > deliveredMarked) {
+                  deliveredMarked = newestPeer;
+                  WidgetsBinding.instance.addPostFrameCallback((_) => ChatState.markDelivered(chatId, newestPeer));
+                }
+              }
+            }
+
+            final ts = last?['createdAt'];
+            final lastMs = ts is Timestamp ? ts.millisecondsSinceEpoch : 0;
+            final time = ts is Timestamp ? Fmt.listTime(ts.toDate()) : '';
+            final mine = last?['from'] == Session.uid;
+            final ticks = (lastDoc != null && lastDoc.metadata.hasPendingWrites) || lastMs == 0
+                ? 0
+                : (lastMs <= peerRead ? 3 : (lastMs <= peerDeliv ? 2 : 1));
+
+            IconData? kindIcon;
+            String preview;
+            switch (last?['type']) {
+              case null:
+                preview = 'Sohbeti başlatmak için dokun';
+                break;
+              case 'image':
+                kindIcon = Icons.photo_camera;
+                final cap = (last!['text'] as String?) ?? '';
+                preview = cap.isEmpty ? 'Fotoğraf' : cap;
+                break;
+              case 'voice':
+                kindIcon = Icons.mic;
+                preview = 'Sesli mesaj (${Fmt.secs((last!['seconds'] as num?)?.toInt() ?? 0)})';
+                break;
+              default:
+                preview = (last!['text'] as String?) ?? '';
+            }
+
+            return InkWell(
+              onTap: widget.onTap,
+              onLongPress: widget.onLongPress,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(children: [
+                  Avatar(id: widget.peerUid, name: widget.peerName, size: 54),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Row(children: [
+                        Expanded(
+                          child: Text(widget.peerName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: C.text)),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(time,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: unread > 0 ? C.brand : C.grey,
+                              fontWeight: unread > 0 ? FontWeight.w600 : FontWeight.w400,
+                            )),
+                      ]),
+                      const SizedBox(height: 3),
+                      Row(children: [
+                        if (typingNow)
+                          const Expanded(
+                            child: Text('yazıyor…',
+                                maxLines: 1,
+                                style: TextStyle(fontSize: 15, color: C.brand, fontWeight: FontWeight.w500)),
+                          )
+                        else ...[
+                          if (mine && last != null) ...[
+                            Icon(ticks == 0 ? Icons.schedule : (ticks == 1 ? Icons.done : Icons.done_all),
+                                size: 17, color: ticks == 3 ? const Color(0xFF53BDEB) : C.tick),
+                            const SizedBox(width: 3),
+                          ],
+                          if (kindIcon != null) ...[
+                            Icon(kindIcon, size: 16, color: C.grey),
+                            const SizedBox(width: 4),
+                          ],
+                          Expanded(
+                            child: Text(preview,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: unread > 0 ? C.text : C.grey,
+                                  fontWeight: unread > 0 ? FontWeight.w500 : FontWeight.w400,
+                                )),
+                          ),
+                        ],
+                        if (unread > 0)
+                          Container(
+                            margin: const EdgeInsets.only(left: 8),
+                            constraints: const BoxConstraints(minWidth: 22),
+                            height: 22,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(color: C.brand, borderRadius: BorderRadius.circular(11)),
+                            child: Text(unread > 29 ? '29+' : '$unread',
+                                style: const TextStyle(
+                                    color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                          ),
+                      ]),
+                    ]),
+                  ),
                 ]),
               ),
-            ]),
-          ),
+            );
+          },
         );
       },
     );
