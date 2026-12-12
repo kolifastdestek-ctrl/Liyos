@@ -93,7 +93,7 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => AlertDialog(
         title: const Text('Aile kodu'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('Kızının tabletinde Liyos\'i aç, "Aileye katıl" de ve bu kodu yaz:',
+          const Text('Kızının tabletinde Liyos\'u aç, "Aileye katıl" de ve bu kodu yaz:',
               style: TextStyle(fontSize: 16)),
           const SizedBox(height: 18),
           SelectableText(familyCode ?? '…',
