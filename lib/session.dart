@@ -35,6 +35,12 @@ class Session {
     await p.setInt('read_$chatId', now);
   }
 
+  static Future<void> setName(String n) async {
+    final p = await SharedPreferences.getInstance();
+    name = n;
+    await p.setString('name', n);
+  }
+
   static Future<void> save({required String fid, required String n, required String r}) async {
     final p = await SharedPreferences.getInstance();
     familyId = fid;

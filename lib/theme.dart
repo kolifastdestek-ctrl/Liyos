@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'services/profiles.dart';
 
 class C {
   static const green = Color(0xFF008069);
@@ -110,22 +111,50 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final letter = name.isEmpty ? '?' : name.characters.first.toUpperCase();
-    final base = C.avatarFor(id);
+    return ListenableBuilder(
+      listenable: Profiles.I,
+      builder: (context, _) {
+        final photo = Profiles.photoOf(id);
+        if (photo != null) {
+          return ClipOval(
+            child: Image.memory(photo, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+          );
+        }
+        final shown = Profiles.nameOf(id, name);
+        final letter = shown.isEmpty ? '?' : shown.characters.first.toUpperCase();
+        final base = C.avatarFor(id);
+        return Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color.lerp(base, Colors.white, 0.18)!, base],
+            ),
+          ),
+          child: Text(letter,
+              style: TextStyle(color: Colors.white, fontSize: size * 0.42, fontWeight: FontWeight.w700)),
+        );
+      },
+    );
+  }
+}
+
+/// Aile grubu simgesi.
+class GroupAvatar extends StatelessWidget {
+  final double size;
+  const GroupAvatar({super.key, this.size = 52});
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       width: size,
       height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color.lerp(base, Colors.white, 0.18)!, base],
-        ),
-      ),
-      child: Text(letter,
-          style: TextStyle(color: Colors.white, fontSize: size * 0.42, fontWeight: FontWeight.w700)),
+      decoration: const BoxDecoration(shape: BoxShape.circle, color: C.brand),
+      child: Icon(Icons.groups_rounded, color: Colors.white, size: size * 0.55),
     );
   }
 }

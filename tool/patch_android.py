@@ -83,3 +83,84 @@ if "android:roundIcon" not in m:
                   'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
     manifest.write_text(m)
 print("İkonlar kopyalandı:", sorted(p.name for p in res.iterdir()))
+
+# 4) Bildirimler (Firebase Cloud Messaging)
+m = manifest.read_text()
+if "POST_NOTIFICATIONS" not in m:
+    m = re.sub(r"(<manifest[^>]*>\n?)",
+               lambda mo: mo.group(1) + '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n', m, count=1)
+if "default_notification_channel_id" not in m:
+    meta = (
+        '        <meta-data android:name="com.google.firebase.messaging.default_notification_channel_id" android:value="mesajlar"/>\n'
+        '        <meta-data android:name="com.google.firebase.messaging.default_notification_icon" android:resource="@drawable/ic_stat_liyos"/>\n'
+        '        <meta-data android:name="com.google.firebase.messaging.default_notification_color" android:resource="@color/liyos_green"/>\n'
+    )
+    m = re.sub(r"(<application[^>]*>\n?)", lambda mo: mo.group(1) + meta, m, count=1)
+manifest.write_text(m)
+
+drawable = res / "drawable"
+drawable.mkdir(parents=True, exist_ok=True)
+(drawable / "ic_stat_liyos.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z"/>
+</vector>
+""")
+values = res / "values"
+values.mkdir(parents=True, exist_ok=True)
+(values / "liyos_colors.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="liyos_green">#FF1DAA61</color>
+</resources>
+""")
+# google-services eklentisi yerine, Firebase'in yerel (Android) tarafının okuduğu değerler
+(values / "firebase_values.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="google_app_id" translatable="false">1:46170234696:android:470a8293ebdfca4a99dd7d</string>
+    <string name="gcm_defaultSenderId" translatable="false">46170234696</string>
+    <string name="google_api_key" translatable="false">AIzaSyADct3wMAWAAoDvPtjVHGyIEAvw2BXobH8</string>
+    <string name="google_crash_reporting_api_key" translatable="false">AIzaSyADct3wMAWAAoDvPtjVHGyIEAvw2BXobH8</string>
+    <string name="project_id" translatable="false">liyos-a91bb</string>
+    <string name="google_storage_bucket" translatable="false">liyos-a91bb.firebasestorage.app</string>
+</resources>
+""")
+
+# Bildirim kanalları: mesajlar (normal) ve aramalar (zil sesi + titreşim)
+kt_dir = android / "app" / "src" / "main" / "kotlin" / "com" / "aileuygulama" / "liyos"
+kt_dir.mkdir(parents=True, exist_ok=True)
+for old in (android / "app" / "src" / "main").rglob("MainActivity.*"):
+    old.unlink()
+(kt_dir / "MainActivity.kt").write_text("""package com.aileuygulama.liyos
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Bundle
+import io.flutter.embedding.android.FlutterActivity
+
+class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val msg = NotificationChannel("mesajlar", "Mesajlar", NotificationManager.IMPORTANCE_HIGH)
+            msg.description = "Yeni mesaj bildirimleri"
+            nm.createNotificationChannel(msg)
+            val call = NotificationChannel("aramalar", "Aramalar", NotificationManager.IMPORTANCE_HIGH)
+            call.description = "Gelen arama bildirimleri"
+            call.enableVibration(true)
+            call.vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIC)
+                .build()
+            call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), attrs)
+            nm.createNotificationChannel(call)
+        }
+    }
+}
+""")
+print("Bildirim ayarları tamam")

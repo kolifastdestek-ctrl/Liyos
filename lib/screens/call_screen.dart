@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../services/push.dart';
 import '../services/call_service.dart';
 import '../services/ringtone.dart';
 import '../theme.dart';
@@ -91,6 +92,7 @@ class _CallScreenState extends State<CallScreen> {
     if (widget.isCaller) {
       Ringtone.playOutgoing();
       await call.startOutgoing(to: widget.peerUid);
+      unawaited(Push.call(widget.peerUid, widget.video));
       noAnswer = Timer(const Duration(seconds: 45), () async {
         await call.hangUp(status: 'ended');
         _finish('Cevap yok');

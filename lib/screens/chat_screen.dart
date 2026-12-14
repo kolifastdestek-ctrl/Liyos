@@ -15,6 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../format.dart';
 import '../services/call_service.dart';
 import '../services/chat_state.dart';
+import '../services/profiles.dart';
+import '../services/push.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'call_screen.dart';
@@ -44,11 +46,13 @@ class ChatScreen extends StatefulWidget {
   final String peerUid;
   final String peerName;
   final String peerSubtitle;
+  final bool group;
   const ChatScreen({
     super.key,
     required this.peerUid,
     required this.peerName,
     this.peerSubtitle = 'Liyos ailesi',
+    this.group = false,
   });
 
   @override
@@ -59,9 +63,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final textCtrl = TextEditingController();
   final focus = FocusNode();
   final recorder = AudioRecorder();
-  late final String chatId = Session.chatIdWith(widget.peerUid);
-  late final CollectionReference<Map<String, dynamic>> messages =
-      Session.family.collection('chats').doc(chatId).collection('messages');
+  late final String chatId = widget.group ? 'aile' : Session.chatIdWith(widget.peerUid);
+  late final CollectionReference<Map<String, dynamic>> messages = widget.group
+      ? Session.family.collection('calls').doc('aile').collection('msgs')
+      : Session.family.collection('chats').doc(chatId).collection('messages');
   late final Stream<QuerySnapshot<Map<String, dynamic>>> stream =
       messages.orderBy('createdAt', descending: true).limit(200).snapshots();
 
@@ -87,6 +92,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   DateTime? lastTypingSent;
 
   Set<String> hidden = {};
+  List<String> groupOthers = [];
+  int groupRead = 0;
+  int groupDeliv = 0;
+  StreamSubscription? profSub;
   Map<String, dynamic>? replyTo;
 
   @override
@@ -102,6 +111,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         peerDeliv = ChatState.ms(d['deliv_${widget.peerUid}']);
         myRead = ChatState.ms(d['read_${Session.uid}']);
         peerTyping = ChatState.time(d['typing_${widget.peerUid}']);
+        if (widget.group && groupOthers.isNotEmpty) {
+          int? r;
+          int? dl;
+          for (final u in groupOthers) {
+            final a = ChatState.ms(d['read_$u']);
+            final b = ChatState.ms(d['deliv_$u']);
+            r = r == null ? a : (a < r ? a : r);
+            dl = dl == null ? b : (b < dl ? b : dl);
+          }
+          groupRead = r ?? 0;
+          groupDeliv = dl ?? 0;
+        }
       });
     }, onError: (_) {});
     presSub = ChatState.presenceRef(widget.peerUid).snapshots().listen((s) {
@@ -116,11 +137,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) setState(() {});
     });
     _loadHidden();
+    Profiles.I.addListener(_profChanged);
+    if (widget.group) _loadGroupMembers();
+  }
+
+  void _profChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadGroupMembers() async {
+    try {
+      final q = await Session.family.collection('members').where('approved', isEqualTo: true).get();
+      if (!mounted) return;
+      setState(() => groupOthers = q.docs.where((d) => d.id != Session.uid).map((d) => d.id).toList());
+    } catch (_) {}
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    Profiles.I.removeListener(_profChanged);
     ChatState.setTyping(chatId, false);
     stateSub?.cancel();
     presSub?.cancel();
@@ -176,6 +212,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       'from': Session.uid,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    final preview = _previewOf(data);
+    if (widget.group) {
+      unawaited(Push.group(preview));
+    } else {
+      unawaited(Push.message(widget.peerUid, preview));
+    }
+  }
+
+  Future<void> _revoke(String targetId) async {
+    try {
+      await messages.add({
+        'type': 'revoke',
+        'target': targetId,
+        'from': Session.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      _toast('Silinemedi');
+    }
   }
 
   Future<void> _sendText() async {
@@ -286,7 +341,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         isCaller: true,
         video: video,
         peerUid: widget.peerUid,
-        peerName: widget.peerName,
+        peerName: _title,
       ),
     ));
   }
@@ -317,7 +372,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     focus.requestFocus();
   }
 
-  void _onLongPress(String id, Map<String, dynamic> m, String? myReaction) {
+  void _onLongPress(String id, Map<String, dynamic> m, String? myReaction, bool isRevoked) {
+    if (isRevoked) {
+      showModalBottomSheet(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: C.red),
+              title: const Text('Benden sil', style: TextStyle(color: C.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _hide(id);
+              },
+            ),
+          ]),
+        ),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
@@ -371,6 +444,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 Navigator.pop(ctx);
                 Clipboard.setData(ClipboardData(text: (m['text'] as String?) ?? ''));
                 _toast('Kopyalandı');
+              },
+            ),
+          if (m['from'] == Session.uid)
+            ListTile(
+              leading: const Icon(Icons.delete_forever_outlined, color: C.red),
+              title: const Text('Herkesten sil', style: TextStyle(color: C.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _revoke(id);
               },
             ),
           ListTile(
@@ -458,6 +540,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   // ───────────────────────── ekran
 
   (String, bool) _status() {
+    if (widget.group) return (widget.peerSubtitle, false);
     final t = peerTyping;
     if (t != null && DateTime.now().difference(t).inSeconds < 6) return ('yazıyor…', true);
     final seen = peerSeen;
@@ -470,7 +553,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (!foreground) return;
     for (final d in all) {
       final m = d.data();
-      if (m['from'] != widget.peerUid) continue;
+      if (widget.group ? m['from'] == Session.uid : m['from'] != widget.peerUid) continue;
       final t = m['createdAt'];
       if (t is! Timestamp) continue;
       final ms = t.millisecondsSinceEpoch;
@@ -487,6 +570,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return t is Timestamp ? t.toDate() : DateTime.now();
   }
 
+  String get _title => widget.group ? widget.peerName : Profiles.nameOf(widget.peerUid, widget.peerName);
+
   @override
   Widget build(BuildContext context) {
     final status = _status();
@@ -501,11 +586,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           titleSpacing: 0,
           leadingWidth: 40,
           title: Row(children: [
-            Avatar(id: widget.peerUid, name: widget.peerName, size: 40),
+            widget.group
+                ? const GroupAvatar(size: 40)
+                : Avatar(id: widget.peerUid, name: widget.peerName, size: 40),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text(widget.peerName,
+                Text(_title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: C.text)),
@@ -518,11 +605,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ]),
           actions: [
-            IconButton(
+            if (!widget.group)
+              IconButton(
                 tooltip: 'Görüntülü ara',
                 icon: const Icon(Icons.videocam_outlined, size: 27),
                 onPressed: () => _startCall(true)),
-            IconButton(
+            if (!widget.group)
+              IconButton(
                 tooltip: 'Sesli ara',
                 icon: const Icon(Icons.call_outlined, size: 24),
                 onPressed: () => _startCall(false)),
@@ -574,7 +663,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             map[from] = e;
           }
         }
-        final docs = all.where((d) => d.data()['type'] != 'reaction' && !hidden.contains(d.id)).toList();
+        final revokedBy = <String, String>{};
+        for (final d in all) {
+          final m = d.data();
+          if (m['type'] == 'revoke' && m['target'] is String) {
+            revokedBy[m['target'] as String] = (m['from'] as String?) ?? '';
+          }
+        }
+        final docs = all
+            .where((d) =>
+                d.data()['type'] != 'reaction' && d.data()['type'] != 'revoke' && !hidden.contains(d.id))
+            .toList();
 
         if (docs.isEmpty) {
           return ListView(
@@ -586,7 +685,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                  child: Text('${widget.peerName} ile ilk mesajını yaz 👋',
+                  child: Text(widget.group ? 'Aile grubuna ilk mesajı yaz 👋' : '$_title ile ilk mesajını yaz 👋',
                       style: const TextStyle(fontSize: 14, color: C.grey)),
                 ),
               ),
@@ -610,9 +709,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             final mine = d['from'] == Session.uid;
             final ts = d['createdAt'];
             final ms = ts is Timestamp ? ts.millisecondsSinceEpoch : 0;
+            final pr = widget.group ? groupRead : peerRead;
+            final pd = widget.group ? groupDeliv : peerDeliv;
             final ticks = (doc.metadata.hasPendingWrites || ms == 0)
                 ? 0
-                : (ms <= peerRead ? 3 : (ms <= peerDeliv ? 2 : 1));
+                : (ms <= pr && pr > 0 ? 3 : (ms <= pd && pd > 0 ? 2 : 1));
+            final isRevoked = revokedBy[doc.id] == d['from'];
+            final fromUid = (d['from'] as String?) ?? '';
             final rx = reactions[doc.id] ?? const <String, String>{};
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -626,9 +729,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   tail: tail,
                   time: Fmt.hm(when),
                   ticks: mine ? ticks : -1,
-                  peerName: widget.peerName,
+                  peerName: Profiles.nameOf(fromUid, widget.peerName),
+                  senderName: widget.group && !mine && tail ? Profiles.nameOf(fromUid, 'Aile üyesi') : null,
+                  senderId: fromUid,
+                  revoked: isRevoked,
                   reactions: rx,
-                  onLongPress: () => _onLongPress(doc.id, d, rx[Session.uid]),
+                  onLongPress: () => _onLongPress(doc.id, d, rx[Session.uid], isRevoked),
                 ),
               ],
             );
@@ -653,7 +759,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text(fromMe ? 'Sen' : widget.peerName,
+                Text(fromMe ? 'Sen' : Profiles.nameOf((r['from'] as String?) ?? '', widget.peerName),
                     style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: bar)),
                 Text((r['text'] as String?) ?? '',
                     maxLines: 2,
@@ -892,6 +998,9 @@ class _Bubble extends StatelessWidget {
   /// -1: karşıdan gelen mesaj, 0: gönderiliyor, 1: gönderildi, 2: iletildi, 3: okundu
   final int ticks;
   final String peerName;
+  final String? senderName;
+  final String senderId;
+  final bool revoked;
   final Map<String, String> reactions;
   final VoidCallback onLongPress;
   const _Bubble({
@@ -902,6 +1011,9 @@ class _Bubble extends StatelessWidget {
     required this.time,
     required this.ticks,
     required this.peerName,
+    this.senderName,
+    required this.senderId,
+    this.revoked = false,
     required this.reactions,
     required this.onLongPress,
   });
@@ -944,7 +1056,7 @@ class _Bubble extends StatelessWidget {
         ),
         padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          Text(fromMe ? 'Sen' : peerName,
+          Text(fromMe ? 'Sen' : Profiles.nameOf((r['from'] as String?) ?? '', peerName),
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: bar)),
           Text((r['text'] as String?) ?? '',
               maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13.5, color: C.grey)),
@@ -982,7 +1094,20 @@ class _Bubble extends StatelessWidget {
     const metaColor = Color(0xFF667781);
     final caption = (data['text'] as String?) ?? '';
     Widget content;
-    switch (data['type']) {
+    switch (revoked ? 'revoked' : data['type']) {
+      case 'revoked':
+        content = Stack(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(9, 7, 9, 9),
+            child: Text.rich(TextSpan(
+              text: '🚫 ${mine ? 'Bu mesajı sildin' : 'Bu mesaj silindi'}',
+              style: const TextStyle(fontSize: 15.5, color: C.grey, fontStyle: FontStyle.italic, height: 1.25),
+              children: [WidgetSpan(child: SizedBox(width: 44, height: 10))],
+            )),
+          ),
+          Positioned(right: 8, bottom: 4, child: _meta(metaColor)),
+        ]);
+        break;
       case 'image':
         final bytes = _imageCache.putIfAbsent(id, () => base64Decode(data['data'] as String));
         content = Padding(
@@ -1070,7 +1195,17 @@ class _Bubble extends StatelessWidget {
         ]);
     }
 
-    final quote = _quote();
+    final quote = revoked ? null : _quote();
+    if (senderName != null) {
+      content = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(9, 5, 9, 0),
+          child: Text(senderName!,
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: C.avatarFor(senderId))),
+        ),
+        content,
+      ]);
+    }
     if (quote != null) {
       content = IntrinsicWidth(
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [

@@ -7,11 +7,14 @@ import 'package:flutter/services.dart';
 import '../format.dart';
 import '../services/call_service.dart';
 import '../services/chat_state.dart';
+import '../services/profiles.dart';
+import '../services/push.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
 import 'incoming_call_screen.dart';
+import 'settings_screen.dart';
 import 'setup_screen.dart';
 
 typedef MemberDoc = QueryDocumentSnapshot<Map<String, dynamic>>;
@@ -41,6 +44,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Profiles.I.addListener(_profilesChanged);
+    Profiles.I.start();
+    Push.init();
     ChatState.presence(true);
     presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (foreground) ChatState.presence(true);
@@ -55,6 +61,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     searchCtrl.addListener(() => setState(() {}));
     if (Session.isParent) _loadCode();
+  }
+
+  void _profilesChanged() {
+    if (mounted) setState(() {});
   }
 
   void _listenCalls() {
@@ -78,7 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           builder: (_) => IncomingCallScreen(
             callId: ch.doc.id,
             fromUid: d['from'] as String,
-            fromName: (d['fromName'] as String?) ?? 'Aile',
+            fromName: Profiles.nameOf(d['from'] as String, (d['fromName'] as String?) ?? 'Aile'),
             video: d['video'] == true,
           ),
         ));
@@ -112,6 +122,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    Profiles.I.removeListener(_profilesChanged);
+    Profiles.I.stop();
     ChatState.presence(false);
     presenceTimer?.cancel();
     callSub?.cancel();
@@ -125,7 +137,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String _nameOf(String uid, [String? fallback]) {
     for (final d in people ?? const <MemberDoc>[]) {
-      if (d.id == uid) return (d.data()['name'] as String?) ?? '?';
+      if (d.id == uid) return Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?');
     }
     return fallback ?? 'Aile üyesi';
   }
@@ -146,6 +158,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (_) => ChatScreen(peerUid: uid, peerName: name, peerSubtitle: subtitle),
     ));
     if (mounted) setState(() {}); // okunmamış rozetlerini yenile
+  }
+
+  Future<void> _openGroup() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => const ChatScreen(peerUid: 'aile', peerName: 'Aile grubu', group: true),
+    ));
+    if (mounted) setState(() {});
   }
 
   void _call(String uid, String name, bool video) {
@@ -235,15 +254,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           for (final d in people ?? const <MemberDoc>[])
             ListTile(
-              leading: Avatar(id: d.id, name: (d.data()['name'] as String?) ?? '?', size: 48),
-              title: Text((d.data()['name'] as String?) ?? '?', style: const TextStyle(fontSize: 17)),
+              leading: Avatar(id: d.id, name: Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), size: 48),
+              title: Text(Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), style: const TextStyle(fontSize: 17)),
               subtitle: Text(_roleText(d)),
               trailing: d.data()['role'] == 'parent'
                   ? null
                   : TextButton(
                       onPressed: () {
                         Navigator.pop(ctx);
-                        _removeMember(d.id, (d.data()['name'] as String?) ?? '?');
+                        _removeMember(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'));
                       },
                       child: const Text('Çıkar', style: TextStyle(color: C.red)),
                     ),
@@ -277,8 +296,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             for (final d in list)
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-                leading: Avatar(id: d.id, name: (d.data()['name'] as String?) ?? '?', size: 48),
-                title: Text((d.data()['name'] as String?) ?? '?',
+                leading: Avatar(id: d.id, name: Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), size: 48),
+                title: Text(Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'),
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
                 subtitle: Text(_roleText(d)),
                 trailing: forCall
@@ -287,14 +306,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           icon: const Icon(Icons.call_outlined, color: C.green),
                           onPressed: () {
                             Navigator.pop(ctx);
-                            _call(d.id, (d.data()['name'] as String?) ?? '?', false);
+                            _call(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), false);
                           },
                         ),
                         IconButton(
                           icon: const Icon(Icons.videocam_outlined, color: C.green),
                           onPressed: () {
                             Navigator.pop(ctx);
-                            _call(d.id, (d.data()['name'] as String?) ?? '?', true);
+                            _call(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), true);
                           },
                         ),
                       ])
@@ -303,7 +322,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ? null
                     : () {
                         Navigator.pop(ctx);
-                        _openChat(d.id, (d.data()['name'] as String?) ?? '?', _roleText(d));
+                        _openChat(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), _roleText(d));
                       },
               ),
             const SizedBox(height: 12),
@@ -321,7 +340,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         title: const Text('Liyos'),
         content: Text(
           'Sadece aile için mesajlaşma ve arama.\n\n'
-          'Adın: ${Session.name}\n'
+          'Adın: ${Profiles.nameOf(Session.uid, Session.name)}\n'
           'Rol: ${Session.isParent ? 'Ebeveyn' : (Session.role == 'adult' ? 'Aile' : 'Çocuk')}',
           style: const TextStyle(fontSize: 15),
         ),
@@ -359,11 +378,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (v == 'code') _showCode();
               if (v == 'members') _manageMembers();
               if (v == 'about') _about();
+              if (v == 'profile') {
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              }
             },
             itemBuilder: (_) => [
               if (Session.isParent) const PopupMenuItem(value: 'code', child: Text('Aile kodu')),
               if (Session.isParent) const PopupMenuItem(value: 'members', child: Text('Aile üyeleri')),
-              const PopupMenuItem(value: 'about', child: Text('Profil ve bilgi')),
+              const PopupMenuItem(value: 'profile', child: Text('Profilim')),
+              const PopupMenuItem(value: 'about', child: Text('Uygulama hakkında')),
             ],
           ),
           const SizedBox(width: 4),
@@ -437,6 +460,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       children: [
         _searchBox(),
         if (Session.isParent) _requests(),
+        if (people != null && people!.isNotEmpty && q.isEmpty)
+          _ChatTile(
+            key: const ValueKey('aile-grubu'),
+            peerUid: 'aile',
+            peerName: 'Aile grubu',
+            group: true,
+            onTap: _openGroup,
+          ),
         if (people == null)
           const Padding(
             padding: EdgeInsets.only(top: 80),
@@ -457,10 +488,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _ChatTile(
               key: ValueKey(d.id),
               peerUid: d.id,
-              peerName: (d.data()['name'] as String?) ?? '?',
-              onTap: () => _openChat(d.id, (d.data()['name'] as String?) ?? '?', _roleText(d)),
+              peerName: Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'),
+              onTap: () => _openChat(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), _roleText(d)),
               onLongPress: Session.isParent && d.data()['role'] != 'parent'
-                  ? () => _removeMember(d.id, (d.data()['name'] as String?) ?? '?')
+                  ? () => _removeMember(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'))
                   : null,
             ),
         if (people != null && people!.isNotEmpty)
@@ -505,7 +536,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (docs.isEmpty) return const SizedBox.shrink();
         return Column(
           children: docs.map((d) {
-            final name = (d.data()['name'] as String?) ?? '?';
+            final name = Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?');
             final role = d.data()['role'] == 'adult' ? 'yetişkin' : 'çocuk';
             return Container(
               margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -665,12 +696,14 @@ class _ChatTile extends StatefulWidget {
   final String peerName;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final bool group;
   const _ChatTile({
     super.key,
     required this.peerUid,
     required this.peerName,
     required this.onTap,
     this.onLongPress,
+    this.group = false,
   });
 
   @override
@@ -678,11 +711,10 @@ class _ChatTile extends StatefulWidget {
 }
 
 class _ChatTileState extends State<_ChatTile> {
-  late final String chatId = Session.chatIdWith(widget.peerUid);
-  late final Stream<QuerySnapshot<Map<String, dynamic>>> msgStream = Session.family
-      .collection('chats')
-      .doc(chatId)
-      .collection('messages')
+  late final String chatId = widget.group ? 'aile' : Session.chatIdWith(widget.peerUid);
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> msgStream = (widget.group
+          ? Session.family.collection('calls').doc('aile').collection('msgs')
+          : Session.family.collection('chats').doc(chatId).collection('messages'))
       .orderBy('createdAt', descending: true)
       .limit(40)
       .snapshots();
@@ -703,13 +735,19 @@ class _ChatTileState extends State<_ChatTile> {
         final peerRead = ChatState.ms(sd['read_${widget.peerUid}']);
         final peerDeliv = ChatState.ms(sd['deliv_${widget.peerUid}']);
         final typingAt = ChatState.time(sd['typing_${widget.peerUid}']);
-        final typingNow = typingAt != null && DateTime.now().difference(typingAt).inSeconds < 6;
+        final typingNow = !widget.group && typingAt != null && DateTime.now().difference(typingAt).inSeconds < 6;
 
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: msgStream,
           builder: (context, snap) {
             final docs = snap.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-            final shown = docs.where((d) => d.data()['type'] != 'reaction').toList();
+            final revoked = <String>{};
+            for (final d in docs) {
+              final m = d.data();
+              if (m['type'] == 'revoke' && m['target'] is String) revoked.add(m['target'] as String);
+            }
+            final shown =
+                docs.where((d) => d.data()['type'] != 'reaction' && d.data()['type'] != 'revoke').toList();
             final lastDoc = shown.isEmpty ? null : shown.first;
             final last = lastDoc?.data();
 
@@ -718,7 +756,7 @@ class _ChatTileState extends State<_ChatTile> {
             for (final d in docs) {
               final m = d.data();
               final t = m['createdAt'];
-              if (m['from'] == widget.peerUid && t is Timestamp) {
+              if ((widget.group ? m['from'] != Session.uid : m['from'] == widget.peerUid) && t is Timestamp) {
                 newestPeer = t.millisecondsSinceEpoch;
                 break;
               }
@@ -736,7 +774,8 @@ class _ChatTileState extends State<_ChatTile> {
                 for (final d in shown) {
                   final m = d.data();
                   final t = m['createdAt'];
-                  if (m['from'] == widget.peerUid && t is Timestamp && t.millisecondsSinceEpoch > myRead) unread++;
+                  final fromOther = widget.group ? m['from'] != Session.uid : m['from'] == widget.peerUid;
+                  if (fromOther && t is Timestamp && t.millisecondsSinceEpoch > myRead) unread++;
                 }
                 if (newestPeer > myDeliv && newestPeer > deliveredMarked) {
                   deliveredMarked = newestPeer;
@@ -751,11 +790,16 @@ class _ChatTileState extends State<_ChatTile> {
             final mine = last?['from'] == Session.uid;
             final ticks = (lastDoc != null && lastDoc.metadata.hasPendingWrites) || lastMs == 0
                 ? 0
-                : (lastMs <= peerRead ? 3 : (lastMs <= peerDeliv ? 2 : 1));
+                : (widget.group ? 1 : (lastMs <= peerRead ? 3 : (lastMs <= peerDeliv ? 2 : 1)));
 
             IconData? kindIcon;
             String preview;
-            switch (last?['type']) {
+            final isRevoked = lastDoc != null && revoked.contains(lastDoc.id);
+            switch (isRevoked ? 'revoked' : last?['type']) {
+              case 'revoked':
+                kindIcon = Icons.block;
+                preview = 'Bu mesaj silindi';
+                break;
               case null:
                 preview = 'Sohbeti başlatmak için dokun';
                 break;
@@ -771,6 +815,10 @@ class _ChatTileState extends State<_ChatTile> {
               default:
                 preview = (last!['text'] as String?) ?? '';
             }
+            if (widget.group && last != null && !mine && !isRevoked) {
+              final who = Profiles.nameOf((last['from'] as String?) ?? '', 'Biri');
+              preview = '$who: $preview';
+            }
 
             return InkWell(
               onTap: widget.onTap,
@@ -778,13 +826,15 @@ class _ChatTileState extends State<_ChatTile> {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 child: Row(children: [
-                  Avatar(id: widget.peerUid, name: widget.peerName, size: 54),
+                  widget.group
+                      ? const GroupAvatar(size: 54)
+                      : Avatar(id: widget.peerUid, name: widget.peerName, size: 54),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Row(children: [
                         Expanded(
-                          child: Text(widget.peerName,
+                          child: Text(widget.group ? widget.peerName : Profiles.nameOf(widget.peerUid, widget.peerName),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: C.text)),
