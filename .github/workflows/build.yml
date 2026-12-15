@@ -3,6 +3,8 @@ name: APK oluştur
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -49,6 +51,7 @@ jobs:
           path: Liyos.apk
 
       - name: İndirme sayfasına koy
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}

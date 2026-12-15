@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -24,6 +26,9 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  StreamSubscription<String>? tokenSub;
+  StreamSubscription<RemoteMessage>? messageSub;
+  bool registeringToken = false;
   StreamSubscription? callSub;
   StreamSubscription? selfSub;
   StreamSubscription? membersSub;
@@ -45,6 +50,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (foreground) ChatState.presence(true);
     });
+    tokenSub = FirebaseMessaging.instance.onTokenRefresh.listen((_) => _registerToken());
+    messageSub = FirebaseMessaging.onMessage.listen((message) {
+      if (!mounted || message.data['kind'] != 'message' ||
+          message.data['family'] != Session.familyId) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Yeni aile mesajı')));
+    });
+    _registerToken(requestPermission: true);
     _listenCalls();
     _watchSelf();
     membersSub = members.where('approved', isEqualTo: true).snapshots().listen((q) {
@@ -55,6 +67,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     searchCtrl.addListener(() => setState(() {}));
     if (Session.isParent) _loadCode();
+  }
+
+  Future<void> _registerToken({bool requestPermission = false}) async {
+    if (registeringToken) return;
+    registeringToken = true;
+    try {
+      final messaging = FirebaseMessaging.instance;
+      final settings = requestPermission
+          ? await messaging.requestPermission()
+          : await messaging.getNotificationSettings();
+      if (!mounted || settings.authorizationStatus == AuthorizationStatus.denied) return;
+      final token = await messaging.getToken();
+      if (!mounted || token == null || Session.familyId == null) return;
+      await FirebaseFunctions.instance.httpsCallable('registerLiyosDevice').call({
+        'family': Session.familyId,
+        'token': token,
+      });
+    } catch (error) {
+      debugPrint('Bildirim kaydı tamamlanamadı: ${error.runtimeType}');
+    } finally {
+      registeringToken = false;
+    }
   }
 
   void _listenCalls() {
@@ -107,6 +141,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
     ChatState.presence(foreground);
+    if (foreground) _registerToken();
   }
 
   @override
@@ -114,6 +149,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     ChatState.presence(false);
     presenceTimer?.cancel();
+    tokenSub?.cancel();
+    messageSub?.cancel();
     callSub?.cancel();
     selfSub?.cancel();
     membersSub?.cancel();
