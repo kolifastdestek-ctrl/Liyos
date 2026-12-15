@@ -16,6 +16,7 @@ import '../format.dart';
 import '../services/call_service.dart';
 import '../services/chat_state.dart';
 import '../session.dart';
+import '../services/push_service.dart';
 import '../theme.dart';
 import 'call_screen.dart';
 
@@ -170,12 +171,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (r != null && mounted) setState(() => replyTo = null);
     lastTypingSent = null;
     ChatState.setTyping(chatId, false);
-    await messages.add({
+    final message = await messages.add({
       ...data,
       if (r != null) 'replyTo': r,
       'from': Session.uid,
       'createdAt': FieldValue.serverTimestamp(),
     });
+    unawaited(PushService.post('message', {'peer': widget.peerUid, 'id': message.id}));
   }
 
   Future<void> _sendText() async {

@@ -1,0 +1,7 @@
+<resources>
+    <string name="google_app_id" translatable="false">1:46170234696:android:470a8293ebdfca4a99dd7d</string>
+    <string name="google_api_key" translatable="false">AIzaSyADct3wMAWAAoDvPtjVHGyIEAvw2BXobH8</string>
+    <string name="gcm_defaultSenderId" translatable="false">46170234696</string>
+    <string name="project_id" translatable="false">liyos-a91bb</string>
+    <string name="google_storage_bucket" translatable="false">liyos-a91bb.firebasestorage.app</string>
+</resources>

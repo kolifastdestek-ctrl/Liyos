@@ -19,7 +19,7 @@ Her yüklemeden sonra GitHub uygulamayı otomatik derler. Deponun **Releases** b
 
 ## Bilinen sınırlar (v1)
 
-- Gelen aramayı uygulama açıkken veya arka plandayken haber verir. Uygulama tamamen kapalıyken bildirim gelmez.
+- Android sistem bildirimleri için Cloudflare Worker kurulumu gerekir. Ayrıntılar: [bildirim kurulumu](worker/README.md).
 - Bazı mobil operatör ağlarında görüntülü arama bağlanamayabilir. Wi-Fi'da sorun olmaz.
 - Uygulama silinip yeniden kurulursa aileye tekrar katılmak gerekir.
 

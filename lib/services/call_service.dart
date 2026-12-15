@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../session.dart';
+import 'push_service.dart';
 
 /// WebRTC görüntülü/sesli arama. Sinyalleşme Firestore üzerinden yapılır.
 class CallService {
@@ -99,6 +100,7 @@ class CallService {
       'offer': {'type': offer.type, 'sdp': offer.sdp},
       'createdAt': FieldValue.serverTimestamp(),
     });
+    unawaited(PushService.post('call', {'peer': to, 'id': callId}));
     _callSub = callRef.snapshots().listen((snap) async {
       final d = snap.data();
       if (d == null) return;

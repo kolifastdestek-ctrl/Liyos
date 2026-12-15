@@ -11,6 +11,7 @@ manifest = android / "app" / "src" / "main" / "AndroidManifest.xml"
 m = manifest.read_text()
 perms = [
     "android.permission.INTERNET",
+    "android.permission.POST_NOTIFICATIONS",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.CAMERA",
     "android.permission.RECORD_AUDIO",
@@ -83,3 +84,6 @@ if "android:roundIcon" not in m:
                   'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"', 1)
     manifest.write_text(m)
 print("İkonlar kopyalandı:", sorted(p.name for p in res.iterdir()))
+
+# Firebase Android, Dart başlamadan önce gelen bildirimleri de işleyebilsin.
+shutil.copy(root / "tool" / "firebase_strings.xml", res / "values" / "liyos_firebase.xml")
