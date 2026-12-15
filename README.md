@@ -19,24 +19,10 @@ Her yüklemeden sonra GitHub uygulamayı otomatik derler. Deponun **Releases** b
 
 ## Bilinen sınırlar (v1)
 
-- Mesaj ve arama bildirimleri için aşağıdaki Firebase işlevlerini yayımla. Her cihazda güncel APK’yı bir kez aç ve bildirim iznini ver.
+- Android sistem bildirimleri için Cloudflare Worker kurulumu gerekir. Ayrıntılar: [bildirim kurulumu](worker/README.md).
 - Bazı mobil operatör ağlarında görüntülü arama bağlanamayabilir. Wi-Fi'da sorun olmaz.
 - Uygulama silinip yeniden kurulursa aileye tekrar katılmak gerekir.
 
 ## Teknik
 
 Flutter + Firebase (Anonim giriş, Firestore) + WebRTC. Firestore güvenlik kuralları `firestore.rules` dosyasındadır.
-
-## Android bildirimlerini etkinleştirme
-
-Firebase projesi `liyos-a91bb` üzerinde Cloud Functions dağıtımı için Blaze planı gerekir.
-Firebase CLI ile yetkili hesaba giriş yaptıktan sonra depo kökünde çalıştır:
-
-```sh
-npm --prefix functions install
-firebase deploy --project liyos-a91bb --only functions:liyos-notifications
-```
-
-Alıcı cihazda uygulamayı ana ekran tuşuyla arka plana al ve ekranı kilitle.
-Başka bir onaylı aile üyesinden metin, fotoğraf, sesli mesaj ve arama gönder.
-Her olay için sistem bildirimini kontrol et. Android ayarlarından zorla durdurulan uygulamayı yeniden aç.

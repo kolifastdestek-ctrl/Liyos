@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
+import '../services/push_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -80,10 +80,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (!mounted || settings.authorizationStatus == AuthorizationStatus.denied) return;
       final token = await messaging.getToken();
       if (!mounted || token == null || Session.familyId == null) return;
-      await FirebaseFunctions.instance.httpsCallable('registerLiyosDevice').call({
-        'family': Session.familyId,
-        'token': token,
-      });
+      await PushService.post('register', {'token': token});
     } catch (error) {
       debugPrint('Bildirim kaydı tamamlanamadı: ${error.runtimeType}');
     } finally {
