@@ -155,7 +155,7 @@ class MainActivity : FlutterActivity() {
             call.vibrationPattern = longArrayOf(0, 600, 400, 600, 400, 600)
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIC)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), attrs)
             nm.createNotificationChannel(call)
