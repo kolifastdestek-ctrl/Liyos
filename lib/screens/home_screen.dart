@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../services/updater.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -47,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Profiles.I.addListener(_profilesChanged);
     Profiles.I.start();
     Push.init();
+    unawaited(Updater.checkAndInstall());
     ChatState.presence(true);
     presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (foreground) ChatState.presence(true);

@@ -17,6 +17,8 @@ perms = [
     "android.permission.MODIFY_AUDIO_SETTINGS",
     "android.permission.WAKE_LOCK",
     "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
 ]
 lines = "".join(
     f'    <uses-permission android:name="{p}"/>\n' for p in perms if p not in m
@@ -135,15 +137,97 @@ for old in (android / "app" / "src" / "main").rglob("MainActivity.*"):
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private val ACTION = "com.aileuygulama.liyos.INSTALL_RESULT"
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                @Suppress("DEPRECATION")
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(confirm)
+                }
+            }
+        }
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/update")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "versionCode" -> {
+                        try {
+                            val info = packageManager.getPackageInfo(packageName, 0)
+                            @Suppress("DEPRECATION")
+                            result.success(info.versionCode.toLong())
+                        } catch (e: Exception) {
+                            result.success(0L)
+                        }
+                    }
+                    "install" -> {
+                        try {
+                            install(call.argument<String>("path")!!)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun install(path: String) {
+        val installer = packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        val session = installer.openSession(id)
+        val file = File(path)
+        file.inputStream().use { input ->
+            session.openWrite("liyos", 0, file.length()).use { out ->
+                input.copyTo(out)
+                session.fsync(out)
+            }
+        }
+        val intent = Intent(ACTION).setPackage(packageName)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        else PendingIntent.FLAG_UPDATE_CURRENT
+        val pi = PendingIntent.getBroadcast(this, id, intent, flags)
+        session.commit(pi.intentSender)
+        session.close()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val filter = IntentFilter(ACTION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, filter)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             val msg = NotificationChannel("mesajlar", "Mesajlar", NotificationManager.IMPORTANCE_HIGH)
@@ -163,4 +247,15 @@ class MainActivity : FlutterActivity() {
     }
 }
 """)
+
 print("Bildirim ayarları tamam")
+
+# Sürüm numarası: derleme sayısı (otomatik güncelleme karşılaştırması için)
+import os
+run = os.environ.get("GITHUB_RUN_NUMBER")
+if run:
+    pub = root / "pubspec.yaml"
+    t = pub.read_text()
+    t = re.sub(r"(?m)^version:.*$", f"version: 1.0.{run}+{run}", t, count=1)
+    pub.write_text(t)
+    print("Sürüm:", run)
