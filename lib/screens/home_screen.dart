@@ -35,6 +35,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool foreground = true;
   final Set<String> shownCalls = {};
   final searchCtrl = TextEditingController();
+  Timer? searchTimer;
+  List<_Hit> hits = [];
+  String hitsFor = '';
+  bool hitsBusy = false;
   String? familyCode;
   List<MemberDoc>? people; // onaylı üyeler (ben hariç)
   int tab = 0;
@@ -61,7 +65,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }, onError: (_) {
       if (mounted) setState(() => people = []);
     });
-    searchCtrl.addListener(() => setState(() {}));
+    searchCtrl.addListener(() {
+      setState(() {});
+      searchTimer?.cancel();
+      final q = searchCtrl.text.trim().toLowerCase();
+      if (q.length < 2) {
+        hits = [];
+        hitsFor = '';
+        return;
+      }
+      searchTimer = Timer(const Duration(milliseconds: 400), () => _searchMessages(q));
+    });
     if (Session.isParent) _loadCode();
   }
 
@@ -131,6 +145,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     callSub?.cancel();
     selfSub?.cancel();
     membersSub?.cancel();
+    searchTimer?.cancel();
     searchCtrl.dispose();
     super.dispose();
   }
@@ -452,6 +467,62 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _searchMessages(String q) async {
+    if (!mounted) return;
+    setState(() => hitsBusy = true);
+    final found = <_Hit>[];
+    try {
+      final targets = <List<String>>[
+        ['aile', 'Aile grubu', '1'],
+        for (final d in (people ?? const <MemberDoc>[]))
+          [d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), '0'],
+      ];
+      for (final t in targets) {
+        final group = t[2] == '1';
+        final col = group
+            ? Session.family.collection('calls').doc('aile').collection('msgs')
+            : Session.family.collection('chats').doc(Session.chatIdWith(t[0])).collection('messages');
+        final snap = await col.orderBy('createdAt', descending: true).limit(400).get();
+        for (final doc in snap.docs) {
+          final m = doc.data();
+          final type = m['type'];
+          if (type != 'text' && type != 'image') continue;
+          final text = (m['text'] as String?) ?? '';
+          if (text.isEmpty || !text.toLowerCase().contains(q)) continue;
+          final ts = m['createdAt'];
+          found.add(_Hit(t[0], t[1], group, text, ts is Timestamp ? ts.toDate() : null));
+        }
+      }
+      found.sort((a, b) => (b.time ?? DateTime(2000)).compareTo(a.time ?? DateTime(2000)));
+    } catch (_) {}
+    if (!mounted || searchCtrl.text.trim().toLowerCase() != q) return;
+    setState(() {
+      hits = found.take(60).toList();
+      hitsFor = q;
+      hitsBusy = false;
+    });
+  }
+
+  Widget _hitTile(_Hit h, String q) {
+    final lower = h.text.toLowerCase();
+    final i = lower.indexOf(q);
+    final start = (i - 25).clamp(0, h.text.length);
+    var snippet = h.text.substring(start);
+    if (snippet.length > 90) snippet = '${snippet.substring(0, 90)}…';
+    if (start > 0) snippet = '…$snippet';
+    final d = h.time;
+    final date = d == null ? '' : '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}';
+    return ListTile(
+      leading: h.group ? const GroupAvatar(size: 44) : Avatar(id: h.uid, name: h.name, size: 44),
+      title: Row(children: [
+        Expanded(child: Text(h.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+        Text(date, style: const TextStyle(color: C.grey, fontSize: 12)),
+      ]),
+      subtitle: Text(snippet, maxLines: 2, overflow: TextOverflow.ellipsis),
+      onTap: () => h.group ? _openGroup() : _openChat(h.uid, h.name, ''),
+    );
+  }
+
   Widget _chats() {
     final q = searchCtrl.text.trim().toLowerCase();
     final list = (people ?? const <MemberDoc>[])
@@ -484,7 +555,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 : 'Ebeveynin seni onayladığında aile burada görünecek.',
           )
         else if (list.isEmpty)
-          _empty(Icons.search_off_rounded, 'Sonuç yok', '"${searchCtrl.text}" adında biri bulunamadı.')
+          const SizedBox.shrink()
         else
           for (final d in list)
             _ChatTile(
@@ -496,6 +567,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ? () => _removeMember(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'))
                   : null,
             ),
+        if (q.length >= 2 && people != null) ...[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 18, 16, 4),
+            child: Text('Mesajlar', style: TextStyle(color: C.brand, fontWeight: FontWeight.w700)),
+          ),
+          if (hitsBusy && hitsFor != q)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: C.brand))),
+            )
+          else if (hits.isEmpty && hitsFor == q)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Text('Bu kelimeyi içeren mesaj yok.', style: TextStyle(color: C.grey)),
+            )
+          else
+            for (final h in hits) _hitTile(h, q),
+        ],
         if (people != null && people!.isNotEmpty)
           const Padding(
             padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
@@ -901,4 +990,14 @@ class _ChatTileState extends State<_ChatTile> {
       },
     );
   }
+}
+
+
+class _Hit {
+  final String uid;
+  final String name;
+  final bool group;
+  final String text;
+  final DateTime? time;
+  _Hit(this.uid, this.name, this.group, this.text, this.time);
 }
