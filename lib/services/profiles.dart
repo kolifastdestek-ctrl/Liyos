@@ -83,11 +83,28 @@ class Profiles extends ChangeNotifier {
     return (t is String && t.isNotEmpty) ? t : null;
   }
 
+  /// [uid] kişisi, [chat] sohbetini (kişi uid'si ya da 'aile') sessize almış mı?
+  static bool isMutedBy(String uid, String chat) {
+    final l = I._m[uid]?['muted'];
+    return l is List && l.contains(chat);
+  }
+
+  static bool iMuted(String chat) => isMutedBy(Session.uid, chat);
+
+  static Future<void> setMuted(String chat, bool on) async {
+    await refOf(Session.uid).set(
+      {'muted': on ? FieldValue.arrayUnion([chat]) : FieldValue.arrayRemove([chat])},
+      SetOptions(merge: true),
+    );
+  }
+
   /// Ben hariç, profili ve bildirim anahtarı olan herkesin anahtarları.
-  static List<String> otherTokens() {
+  /// [chat] verilirse o sohbeti sessize alanlar atlanır.
+  static List<String> otherTokens({String? chat}) {
     final out = <String>[];
     I._m.forEach((uid, d) {
       if (uid == Session.uid) return;
+      if (chat != null && isMutedBy(uid, chat)) return;
       final t = d['token'];
       if (t is String && t.isNotEmpty) out.add(t);
     });

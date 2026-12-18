@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
+import 'package:gal/gal.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -19,6 +19,8 @@ import '../services/call_service.dart';
 import '../services/chat_state.dart';
 import '../services/profiles.dart';
 import '../services/push.dart';
+import '../services/sender.dart';
+import 'pick_chat.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'call_screen.dart';
@@ -273,27 +275,85 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
-    final file = await ImagePicker().pickImage(source: source, maxWidth: 2200, maxHeight: 2200, imageQuality: 92);
-    if (file == null) return;
-    final original = await file.readAsBytes();
-    // Mesaj belgesi 1 MB'ı geçemez: en yüksek kaliteyi sığacak şekilde seç.
-    final bytes = await compute(_fitPhoto, original);
-    if (bytes == null) {
-      _toast('Fotoğraf çok büyük');
+    List<XFile> files;
+    if (source == ImageSource.gallery) {
+      files = await ImagePicker().pickMultiImage(maxWidth: 2200, maxHeight: 2200, imageQuality: 92, limit: 10);
+    } else {
+      final f = await ImagePicker().pickImage(source: source, maxWidth: 2200, maxHeight: 2200, imageQuality: 92);
+      files = f == null ? <XFile>[] : [f];
+    }
+    if (files.isEmpty) return;
+    if (files.length == 1) {
+      await _sendOnePhoto(await files.first.readAsBytes(), askCaption: true);
       return;
     }
-    if (!mounted) return;
-    final caption = await _captionDialog(bytes);
-    if (caption == null) return;
     setState(() => sending = true);
+    var failed = 0;
+    try {
+      for (final f in files) {
+        final ok = await _sendOnePhoto(await f.readAsBytes(), askCaption: false);
+        if (!ok) failed++;
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+    if (failed > 0) _toast('$failed fotoğraf gönderilemedi');
+  }
+
+  Future<bool> _sendOnePhoto(Uint8List original, {required bool askCaption}) async {
+    // Mesaj belgesi 1 MB'ı geçemez: en yüksek kaliteyi sığacak şekilde seç.
+    final bytes = await compute(fitPhoto, original);
+    if (bytes == null) {
+      _toast('Fotoğraf çok büyük');
+      return false;
+    }
+    var caption = '';
+    if (askCaption) {
+      if (!mounted) return false;
+      final c = await _captionDialog(bytes);
+      if (c == null) return false;
+      caption = c;
+    }
+    if (askCaption) setState(() => sending = true);
     try {
       await _send({
         'type': 'image',
         'data': base64Encode(bytes),
         if (caption.isNotEmpty) 'text': caption,
       });
+      return true;
+    } catch (_) {
+      return false;
     } finally {
-      if (mounted) setState(() => sending = false);
+      if (askCaption && mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _savePhoto(Uint8List bytes) async {
+    try {
+      if (!await Gal.hasAccess()) await Gal.requestAccess();
+      await Gal.putImageBytes(bytes);
+      _toast('Galeriye kaydedildi');
+    } catch (_) {
+      _toast('Kaydedilemedi, galeri iznini kontrol et');
+    }
+  }
+
+  Future<void> _forward(Map<String, dynamic> m) async {
+    final t = await pickChatTarget(context, title: 'İlet');
+    if (t == null) return;
+    final data = <String, dynamic>{
+      'type': m['type'],
+      if (m['text'] != null) 'text': m['text'],
+      if (m['data'] != null) 'data': m['data'],
+      if (m['seconds'] != null) 'seconds': m['seconds'],
+      'forwarded': true,
+    };
+    try {
+      await Sender.send(t.uid, t.group, data);
+      _toast('${t.name} sohbetine iletildi');
+    } catch (_) {
+      _toast('İletilemedi');
     }
   }
 
@@ -440,6 +500,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               _startReply(id, m);
             },
           ),
+          ListTile(
+            leading: const Icon(Icons.forward_rounded),
+            title: const Text('İlet'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _forward(m);
+            },
+          ),
+          if (m['type'] == 'image')
+            ListTile(
+              leading: const Icon(Icons.download_rounded),
+              title: const Text('Galeriye kaydet'),
+              onTap: () {
+                Navigator.pop(ctx);
+                try {
+                  _savePhoto(base64Decode(m['data'] as String));
+                } catch (_) {
+                  _toast('Kaydedilemedi');
+                }
+              },
+            ),
           if (m['type'] == 'text')
             ListTile(
               leading: const Icon(Icons.copy_rounded),
@@ -619,7 +700,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 tooltip: 'Sesli ara',
                 icon: const Icon(Icons.call_outlined, size: 24),
                 onPressed: () => _startCall(false)),
-            const SizedBox(width: 6),
+            PopupMenuButton<String>(
+              onSelected: (v) {
+                if (v == 'mute') {
+                  final key = widget.group ? 'aile' : widget.peerUid;
+                  Profiles.setMuted(key, !Profiles.iMuted(key));
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'mute',
+                  child: Text(Profiles.iMuted(widget.group ? 'aile' : widget.peerUid) ? 'Sesi aç' : 'Sessize al'),
+                ),
+              ],
+            ),
           ],
           bottom: const PreferredSize(
             preferredSize: Size.fromHeight(1),
@@ -739,6 +833,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   revoked: isRevoked,
                   reactions: rx,
                   onLongPress: () => _onLongPress(doc.id, d, rx[Session.uid], isRevoked),
+                  onSavePhoto: _savePhoto,
                 ),
               ],
             );
@@ -1007,6 +1102,7 @@ class _Bubble extends StatelessWidget {
   final bool revoked;
   final Map<String, String> reactions;
   final VoidCallback onLongPress;
+  final void Function(Uint8List bytes)? onSavePhoto;
   const _Bubble({
     required this.data,
     required this.id,
@@ -1020,6 +1116,7 @@ class _Bubble extends StatelessWidget {
     this.revoked = false,
     required this.reactions,
     required this.onLongPress,
+    this.onSavePhoto,
   });
 
   static final Map<String, Uint8List> _imageCache = {};
@@ -1125,6 +1222,13 @@ class _Bubble extends StatelessWidget {
                     backgroundColor: Colors.black,
                     foregroundColor: Colors.white,
                     iconTheme: const IconThemeData(color: Colors.white),
+                    actions: [
+                      IconButton(
+                        tooltip: 'Galeriye kaydet',
+                        icon: const Icon(Icons.download_rounded),
+                        onPressed: onSavePhoto == null ? null : () => onSavePhoto!(bytes),
+                      ),
+                    ],
                   ),
                   body: _PhotoViewer(bytes: bytes),
                 ),
@@ -1373,25 +1477,6 @@ class _VoicePlayerState extends State<_VoicePlayer> {
 }
 
 
-/// Fotoğrafı ~680 KB altında kalacak en yüksek kalitede JPEG'e çevirir.
-Uint8List? _fitPhoto(Uint8List input) {
-  const limit = 680 * 1024;
-  final decoded = img.decodeImage(input);
-  if (decoded == null) return input.length <= limit ? input : null;
-  for (final side in [1920, 1600, 1280, 1024]) {
-    final longest = decoded.width > decoded.height ? decoded.width : decoded.height;
-    final scaled = longest > side
-        ? (decoded.width >= decoded.height
-            ? img.copyResize(decoded, width: side, interpolation: img.Interpolation.cubic)
-            : img.copyResize(decoded, height: side, interpolation: img.Interpolation.cubic))
-        : decoded;
-    for (final q in [88, 80, 72, 64]) {
-      final out = Uint8List.fromList(img.encodeJpg(scaled, quality: q));
-      if (out.length <= limit) return out;
-    }
-  }
-  return null;
-}
 
 
 /// Tam ekran fotoğraf: iki parmakla yakınlaştırma, çift dokunma ile büyütme.

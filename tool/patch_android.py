@@ -19,6 +19,7 @@ perms = [
     "android.permission.BLUETOOTH_CONNECT",
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
+    "android.permission.USE_BIOMETRIC",
 ]
 lines = "".join(
     f'    <uses-permission android:name="{p}"/>\n' for p in perms if p not in m
@@ -26,6 +27,28 @@ lines = "".join(
 lines += '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
 m = re.sub(r"(<manifest[^>]*>\n?)", lambda mo: mo.group(1) + lines, m, count=1)
 m = re.sub(r'android:label="[^"]*"', 'android:label="Liyos"', m, count=1)
+share_filters = '''
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="image/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="image/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+            </intent-filter>
+        '''
+if "android.intent.action.SEND\"" not in m:
+    if "</activity>" in m:
+        m = m.replace("</activity>", share_filters + "</activity>", 1)
+    else:
+        m = re.sub(r"(<activity[^>]*?)\s*/>", lambda mo: mo.group(1) + ">" + share_filters + "</activity>", m, count=1)
 manifest.write_text(m)
 
 # 2) minSdk
@@ -147,12 +170,15 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
-import io.flutter.embedding.android.FlutterActivity
+import android.net.Uri
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
+    private var shareChannel: MethodChannel? = null
+    private var pendingShare: HashMap<String, Any>? = null
     private val ACTION = "com.aileuygulama.liyos.INSTALL_RESULT"
 
     private val receiver = object : BroadcastReceiver() {
@@ -171,6 +197,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val sc = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/share")
+        shareChannel = sc
+        sc.setMethodCallHandler { call, result ->
+            if (call.method == "getShared") {
+                val p = pendingShare
+                pendingShare = null
+                result.success(p)
+            } else {
+                result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/update")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -194,6 +231,53 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamUris(intent: Intent): List<Uri> {
+        val out = ArrayList<Uri>()
+        if (intent.action == Intent.ACTION_SEND) {
+            val u = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (u != null) out.add(u)
+        } else {
+            val l = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            if (l != null) out.addAll(l)
+        }
+        return out
+    }
+
+    private fun handleShare(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
+        val files = ArrayList<String>()
+        var i = 0
+        for (uri in streamUris(intent)) {
+            try {
+                val f = File(cacheDir, "share_" + System.currentTimeMillis() + "_" + i + ".bin")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    f.outputStream().use { out -> input.copyTo(out) }
+                }
+                files.add(f.absolutePath)
+                i++
+            } catch (e: Exception) {
+            }
+        }
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+        if (files.isEmpty() && text.isEmpty()) return false
+        val map = HashMap<String, Any>()
+        map["files"] = files
+        map["text"] = text
+        pendingShare = map
+        intent.action = null
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (handleShare(intent)) {
+            shareChannel?.invokeMethod("sharedArrived", null)
+        }
     }
 
     private fun install(path: String) {
@@ -222,6 +306,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleShare(intent)
         val filter = IntentFilter(ACTION)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -259,3 +344,11 @@ if run:
     t = re.sub(r"(?m)^version:.*$", f"version: 1.0.{run}+{run}", t, count=1)
     pub.write_text(t)
     print("Sürüm:", run)
+
+# Parmak izi penceresi (local_auth) için AppCompat teması
+for st in (android / "app" / "src" / "main" / "res").glob("values*/styles.xml"):
+    t = st.read_text()
+    t2 = re.sub(r'parent="@android:style/Theme\.[A-Za-z.]*NoTitleBar"', 'parent="Theme.AppCompat.Light.NoActionBar"', t)
+    if t2 != t:
+        st.write_text(t2)
+        print("Tema güncellendi:", st)

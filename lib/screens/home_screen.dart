@@ -1,6 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../services/updater.dart';
+import '../services/app_lock.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../services/share_intake.dart';
+import '../services/sender.dart';
+import 'pick_chat.dart';
+import 'package:flutter/foundation.dart' show compute;
+import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool foreground = true;
   final Set<String> shownCalls = {};
   final searchCtrl = TextEditingController();
+  Set<String> pinned = {};
   Timer? searchTimer;
   List<_Hit> hits = [];
   String hitsFor = '';
@@ -53,6 +62,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Profiles.I.start();
     Push.init();
     unawaited(Updater.checkAndInstall());
+    _loadPinned();
+    ShareIntake.onArrived(_checkShared);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkShared());
     ChatState.presence(true);
     presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (foreground) ChatState.presence(true);
@@ -133,6 +145,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
     ChatState.presence(foreground);
+    if (foreground) _checkShared();
   }
 
   @override
@@ -167,6 +180,95 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return 'Aile';
       default:
         return 'Çocuk';
+    }
+  }
+
+  Future<void> _loadPinned() async {
+    final p = await SharedPreferences.getInstance();
+    final l = p.getStringList('pinned_chats');
+    if (l != null && mounted) setState(() => pinned = l.toSet());
+  }
+
+  Future<void> _togglePin(String uid) async {
+    final next = {...pinned};
+    if (!next.add(uid)) next.remove(uid);
+    setState(() => pinned = next);
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('pinned_chats', next.toList());
+  }
+
+  void _tileMenu(MemberDoc d, String name) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: Icon(pinned.contains(d.id) ? Icons.push_pin_outlined : Icons.push_pin_rounded),
+            title: Text(pinned.contains(d.id) ? 'Sabitlemeyi kaldır' : 'Sohbeti sabitle'),
+            onTap: () {
+              Navigator.pop(ctx);
+              _togglePin(d.id);
+            },
+          ),
+          if (Session.isParent && d.data()['role'] != 'parent')
+            ListTile(
+              leading: const Icon(Icons.person_remove_outlined, color: C.red),
+              title: const Text('Aileden çıkar', style: TextStyle(color: C.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _removeMember(d.id, name);
+              },
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _toggleLock() async {
+    if (!await AppLock.supported()) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Telefonda ekran kilidi (PIN, desen veya parmak izi) tanımlı değil')));
+      return;
+    }
+    if (!await AppLock.authenticate()) return;
+    await AppLock.setEnabled(!AppLock.enabled);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(AppLock.enabled ? 'Uygulama kilidi açıldı' : 'Uygulama kilidi kapatıldı')));
+    }
+  }
+
+  bool _sharing = false;
+
+  Future<void> _checkShared() async {
+    if (_sharing) return;
+    final r = await ShareIntake.take();
+    if (r == null || !mounted) return;
+    final files = ((r['files'] as List?) ?? const []).map((e) => e.toString()).toList();
+    final text = ((r['text'] as String?) ?? '').trim();
+    if (files.isEmpty && text.isEmpty) return;
+    _sharing = true;
+    try {
+      final t = await pickChatTarget(context, title: 'Liyos\'ta kime gönderilsin?');
+      if (t == null || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gönderiliyor…')));
+      for (final path in files) {
+        try {
+          final bytes = await File(path).readAsBytes();
+          final fitted = await compute(fitPhoto, bytes);
+          if (fitted == null) continue;
+          await Sender.send(t.uid, t.group, {'type': 'image', 'data': base64Encode(fitted)});
+        } catch (_) {}
+      }
+      if (text.isNotEmpty) {
+        await Sender.send(t.uid, t.group, {'type': 'text', 'text': text});
+      }
+      if (!mounted) return;
+      if (t.group) {
+        await _openGroup();
+      } else {
+        await _openChat(t.uid, t.name, '');
+      }
+    } finally {
+      _sharing = false;
     }
   }
 
@@ -417,6 +519,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (v == 'code') _showCode();
               if (v == 'members') _manageMembers();
               if (v == 'about') _about();
+              if (v == 'lock') _toggleLock();
               if (v == 'profile') {
                 Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
               }
@@ -425,6 +528,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (Session.isParent) const PopupMenuItem(value: 'code', child: Text('Aile kodu')),
               if (Session.isParent) const PopupMenuItem(value: 'members', child: Text('Aile üyeleri')),
               const PopupMenuItem(value: 'profile', child: Text('Profilim')),
+              PopupMenuItem(value: 'lock', child: Text(AppLock.enabled ? 'Uygulama kilidini kapat' : 'Uygulama kilidi')),
               const PopupMenuItem(value: 'about', child: Text('Uygulama hakkında')),
             ],
           ),
@@ -564,9 +668,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _chats() {
     final q = searchCtrl.text.trim().toLowerCase();
-    final list = (people ?? const <MemberDoc>[])
+    final base = (people ?? const <MemberDoc>[])
         .where((d) => q.isEmpty || ((d.data()['name'] as String?) ?? '').toLowerCase().contains(q))
         .toList();
+    final list = [...base.where((d) => pinned.contains(d.id)), ...base.where((d) => !pinned.contains(d.id))];
     return ListView(
       padding: const EdgeInsets.only(bottom: 90),
       children: [
@@ -602,9 +707,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               peerUid: d.id,
               peerName: Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'),
               onTap: () => _openChat(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'), _roleText(d)),
-              onLongPress: Session.isParent && d.data()['role'] != 'parent'
-                  ? () => _removeMember(d.id, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?'))
-                  : null,
+              onLongPress: () => _tileMenu(d, Profiles.nameOf(d.id, (d.data()['name'] as String?) ?? '?')),
             ),
         if (q.length >= 2 && people != null) ...[
           const Padding(

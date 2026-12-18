@@ -42,14 +42,14 @@ class Push {
   /// Birebir mesaj.
   static Future<void> message(String toUid, String preview) async {
     final t = Profiles.tokenOf(toUid);
-    if (t == null) return;
+    if (t == null || Profiles.isMutedBy(toUid, Session.uid)) return;
     await _post({'tokens': [t], 'kind': 'msg', 'title': _me, 'body': preview, 'chat': Session.uid, 'tag': Session.uid});
   }
 
   /// Aile grubu mesajı.
   static Future<void> group(String preview) async {
     await _post({
-      'tokens': Profiles.otherTokens(),
+      'tokens': Profiles.otherTokens(chat: 'aile'),
       'kind': 'msg',
       'title': 'Aile grubu',
       'body': '$_me: $preview',
