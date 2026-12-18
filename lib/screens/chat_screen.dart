@@ -1126,7 +1126,7 @@ class _Bubble extends StatelessWidget {
                     foregroundColor: Colors.white,
                     iconTheme: const IconThemeData(color: Colors.white),
                   ),
-                  body: Center(child: InteractiveViewer(maxScale: 6, child: Image.memory(bytes, filterQuality: FilterQuality.high))),
+                  body: _PhotoViewer(bytes: bytes),
                 ),
               )),
               child: ClipRRect(
@@ -1391,4 +1391,55 @@ Uint8List? _fitPhoto(Uint8List input) {
     }
   }
   return null;
+}
+
+
+/// Tam ekran fotoğraf: iki parmakla yakınlaştırma, çift dokunma ile büyütme.
+class _PhotoViewer extends StatefulWidget {
+  final Uint8List bytes;
+  const _PhotoViewer({required this.bytes});
+
+  @override
+  State<_PhotoViewer> createState() => _PhotoViewerState();
+}
+
+class _PhotoViewerState extends State<_PhotoViewer> {
+  final controller = TransformationController();
+  Offset tapPos = Offset.zero;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void _doubleTap() {
+    if (controller.value.getMaxScaleOnAxis() > 1.05) {
+      controller.value = Matrix4.identity();
+    } else {
+      const z = 2.5;
+      controller.value = Matrix4.identity()
+        ..translate(-tapPos.dx * (z - 1), -tapPos.dy * (z - 1))
+        ..scale(z);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.expand(
+      child: GestureDetector(
+        onDoubleTapDown: (d) => tapPos = d.localPosition,
+        onDoubleTap: _doubleTap,
+        child: InteractiveViewer(
+          transformationController: controller,
+          minScale: 1,
+          maxScale: 8,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox.expand(
+            child: Image.memory(widget.bytes, fit: BoxFit.contain, filterQuality: FilterQuality.high),
+          ),
+        ),
+      ),
+    );
+  }
 }
