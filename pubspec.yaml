@@ -15,6 +15,7 @@ dependencies:
   cloud_firestore:
   flutter_webrtc:
   image_picker:
+  image: ^4.0.0
   record:
   audioplayers:
   path_provider:

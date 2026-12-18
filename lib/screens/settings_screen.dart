@@ -37,10 +37,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _toast(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   Future<void> _pick(ImageSource src) async {
-    final f = await ImagePicker().pickImage(source: src, maxWidth: 480, maxHeight: 480, imageQuality: 60);
+    final f = await ImagePicker().pickImage(source: src, maxWidth: 720, maxHeight: 720, imageQuality: 80);
     if (f == null) return;
     final bytes = await f.readAsBytes();
-    if (bytes.length > 200 * 1024) {
+    if (bytes.length > 300 * 1024) {
       _toast('Fotoğraf çok büyük');
       return;
     }

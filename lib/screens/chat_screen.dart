@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:image/image.dart' as img;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -271,10 +273,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
-    final file = await ImagePicker().pickImage(source: source, maxWidth: 1024, maxHeight: 1024, imageQuality: 50);
+    final file = await ImagePicker().pickImage(source: source, maxWidth: 2200, maxHeight: 2200, imageQuality: 92);
     if (file == null) return;
-    final bytes = await file.readAsBytes();
-    if (bytes.length > 600 * 1024) {
+    final original = await file.readAsBytes();
+    // Mesaj belgesi 1 MB'ı geçemez: en yüksek kaliteyi sığacak şekilde seç.
+    final bytes = await compute(_fitPhoto, original);
+    if (bytes == null) {
       _toast('Fotoğraf çok büyük');
       return;
     }
@@ -1122,7 +1126,7 @@ class _Bubble extends StatelessWidget {
                     foregroundColor: Colors.white,
                     iconTheme: const IconThemeData(color: Colors.white),
                   ),
-                  body: Center(child: InteractiveViewer(child: Image.memory(bytes))),
+                  body: Center(child: InteractiveViewer(maxScale: 6, child: Image.memory(bytes, filterQuality: FilterQuality.high))),
                 ),
               )),
               child: ClipRRect(
@@ -1130,7 +1134,7 @@ class _Bubble extends StatelessWidget {
                 child: Stack(children: [
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 320),
-                    child: Image.memory(bytes, width: 250, fit: BoxFit.cover, gaplessPlayback: true),
+                    child: Image.memory(bytes, width: 250, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high),
                   ),
                   if (caption.isEmpty)
                     Positioned(
@@ -1366,4 +1370,25 @@ class _VoicePlayerState extends State<_VoicePlayer> {
       ]),
     );
   }
+}
+
+
+/// Fotoğrafı ~680 KB altında kalacak en yüksek kalitede JPEG'e çevirir.
+Uint8List? _fitPhoto(Uint8List input) {
+  const limit = 680 * 1024;
+  final decoded = img.decodeImage(input);
+  if (decoded == null) return input.length <= limit ? input : null;
+  for (final side in [1920, 1600, 1280, 1024]) {
+    final longest = decoded.width > decoded.height ? decoded.width : decoded.height;
+    final scaled = longest > side
+        ? (decoded.width >= decoded.height
+            ? img.copyResize(decoded, width: side, interpolation: img.Interpolation.cubic)
+            : img.copyResize(decoded, height: side, interpolation: img.Interpolation.cubic))
+        : decoded;
+    for (final q in [88, 80, 72, 64]) {
+      final out = Uint8List.fromList(img.encodeJpg(scaled, quality: q));
+      if (out.length <= limit) return out;
+    }
+  }
+  return null;
 }
