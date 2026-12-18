@@ -349,19 +349,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _about() {
-    showDialog(
+  Future<void> _about() async {
+    final ver = await Updater.currentVersion();
+    if (!mounted) return;
+    String? result;
+    await showDialog(
       context: context,
-      builder: (_) => AlertDialog(
-        icon: const Icon(Icons.favorite, color: C.brand, size: 36),
-        title: const Text('Liyos'),
-        content: Text(
-          'Sadece aile için mesajlaşma ve arama.\n\n'
-          'Adın: ${Profiles.nameOf(Session.uid, Session.name)}\n'
-          'Rol: ${Session.isParent ? 'Ebeveyn' : (Session.role == 'adult' ? 'Aile' : 'Çocuk')}',
-          style: const TextStyle(fontSize: 15),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          icon: const Icon(Icons.favorite, color: C.brand, size: 36),
+          title: const Text('Liyos'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              'Sadece aile için mesajlaşma ve arama.\n\n'
+              'Adın: ${Profiles.nameOf(Session.uid, Session.name)}\n'
+              'Rol: ${Session.isParent ? 'Ebeveyn' : (Session.role == 'adult' ? 'Aile' : 'Çocuk')}\n'
+              'Sürüm: ${ver > 1 ? '1.0.$ver' : 'eski kurulum'}',
+              style: const TextStyle(fontSize: 15),
+            ),
+            if (result != null) Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(result!, style: const TextStyle(color: C.brand, fontSize: 14)),
+            ),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                setD(() => result = 'Kontrol ediliyor…');
+                final r = await Updater.checkAndInstall(manual: true);
+                setD(() => result = r);
+              },
+              child: const Text('Güncellemeyi kontrol et'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Tamam')),
+          ],
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tamam'))],
       ),
     );
   }
@@ -409,7 +431,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const SizedBox(width: 4),
         ],
       ),
-      body: tab == 0 ? _chats() : _calls(),
+      body: Column(children: [
+        ValueListenableBuilder<String?>(
+          valueListenable: Updater.status,
+          builder: (_, st, __) => st == null
+              ? const SizedBox.shrink()
+              : Container(
+                  width: double.infinity,
+                  color: C.brand,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(children: [
+                    const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                    const SizedBox(width: 12),
+                    Text(st, style: const TextStyle(color: Colors.white, fontSize: 14)),
+                  ]),
+                ),
+        ),
+        Expanded(child: tab == 0 ? _chats() : _calls()),
+      ]),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _pickMember(forCall: tab == 1),
         backgroundColor: C.brand,
