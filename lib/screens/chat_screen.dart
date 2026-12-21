@@ -10,11 +10,21 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../dark.dart';
 import '../format.dart';
+import '../services/blobs.dart';
+import '../services/native_loc.dart';
+import '../services/prefs.dart';
+import 'chat_extras.dart';
+import 'photo_edit.dart';
 import '../services/call_service.dart';
 import '../services/chat_state.dart';
 import '../services/profiles.dart';
@@ -34,17 +44,13 @@ const _reactionSet = ['❤️', '😂', '😮', '😢', '👍', '🙏'];
 
 const _tickBlue = Color(0xFF53BDEB);
 
-String _previewOf(Map<String, dynamic> m) {
-  switch (m['type']) {
-    case 'image':
-      final t = (m['text'] as String?) ?? '';
-      return t.isEmpty ? '📷 Fotoğraf' : '📷 $t';
-    case 'voice':
-      return '🎤 Sesli mesaj (${Fmt.secs((m['seconds'] as num?)?.toInt() ?? 0)})';
-    default:
-      return (m['text'] as String?) ?? '';
-  }
-}
+String _previewOf(Map<String, dynamic> m) => previewOfMessage(m);
+
+const _stickerSet = [
+  '😂', '🥰', '😍', '😎', '🤩', '😭', '😡', '🥳', '😴', '🤗', '🙈', '🙏',
+  '👍', '👏', '💪', '❤️', '💔', '🔥', '⭐', '🌈', '🎉', '🎂', '🎁', '🍕',
+  '🐶', '🐱', '🐼', '🦄', '🐥', '🐢', '🦋', '🌸', '☀️', '🌙', '⚽', '🎮',
+];
 
 class ChatScreen extends StatefulWidget {
   final String peerUid;
@@ -81,6 +87,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   bool recording = false;
   bool sending = false;
+  double? upProgress;
+  bool searching = false;
+  bool starOnly = false;
+  String query = '';
+  bool stickerTab = false;
+  final searchCtrl = TextEditingController();
   bool showEmoji = false;
   bool foreground = true;
   int recordSeconds = 0;
@@ -168,6 +180,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     recordTimer?.cancel();
     recorder.dispose();
     textCtrl.dispose();
+    searchCtrl.dispose();
     focus.dispose();
     super.dispose();
   }
@@ -219,9 +232,39 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final preview = _previewOf(data);
     if (widget.group) {
       unawaited(Push.group(preview));
-    } else {
+    } else if (widget.peerUid != Session.uid) {
       unawaited(Push.message(widget.peerUid, preview));
     }
+  }
+
+  Future<void> _edit(String targetId, String text) async {
+    try {
+      await messages.add({
+        'type': 'edit',
+        'target': targetId,
+        'text': text,
+        'from': Session.uid,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      _toast('Düzenlenemedi');
+    }
+  }
+
+  Future<void> _editDialog(String id, String current) async {
+    final c = TextEditingController(text: current);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Mesajı düzenle'),
+        content: TextField(controller: c, autofocus: true, minLines: 1, maxLines: 6),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('İptal')),
+          TextButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Kaydet')),
+        ],
+      ),
+    );
+    if (v != null && v.isNotEmpty && v != current) await _edit(id, v);
   }
 
   Future<void> _revoke(String targetId) async {
@@ -308,17 +351,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return false;
     }
     var caption = '';
+    Uint8List sendBytes = bytes;
     if (askCaption) {
       if (!mounted) return false;
-      final c = await _captionDialog(bytes);
-      if (c == null) return false;
-      caption = c;
+      final ed = await Navigator.of(context).push<EditedPhoto>(
+        MaterialPageRoute(builder: (_) => PhotoEditScreen(bytes: bytes)),
+      );
+      if (ed == null) return false;
+      caption = ed.caption;
+      final refit = await compute(fitPhoto, ed.bytes);
+      if (refit == null) {
+        _toast('Fotoğraf çok büyük');
+        return false;
+      }
+      sendBytes = refit;
     }
     if (askCaption) setState(() => sending = true);
     try {
       await _send({
         'type': 'image',
-        'data': base64Encode(bytes),
+        'data': base64Encode(sendBytes),
         if (caption.isNotEmpty) 'text': caption,
       });
       return true;
@@ -347,6 +399,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (m['text'] != null) 'text': m['text'],
       if (m['data'] != null) 'data': m['data'],
       if (m['seconds'] != null) 'seconds': m['seconds'],
+      for (final k in const ['blob', 'chunks', 'name', 'size', 'lat', 'lng'])
+        if (m[k] != null) k: m[k],
       'forwarded': true,
     };
     try {
@@ -354,6 +408,218 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _toast('${t.name} sohbetine iletildi');
     } catch (_) {
       _toast('İletilemedi');
+    }
+  }
+
+  Future<void> _sendBlob(String type, File f, String name, int size, {Map<String, dynamic> extra = const {}}) async {
+    setState(() {
+      sending = true;
+      upProgress = 0;
+    });
+    try {
+      final (id, n) = await Blobs.upload(f, name, onProgress: (p) {
+        if (mounted) setState(() => upProgress = p);
+      });
+      await _send({'type': type, 'blob': id, 'chunks': n, 'name': name, 'size': size, ...extra});
+    } catch (_) {
+      _toast('Gönderilemedi');
+    } finally {
+      if (mounted) {
+        setState(() {
+          sending = false;
+          upProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _pickVideo(ImageSource source) async {
+    final x = await ImagePicker().pickVideo(source: source, maxDuration: const Duration(seconds: 30));
+    if (x == null) return;
+    final f = File(x.path);
+    final size = await f.length();
+    if (size > Blobs.maxBytes) {
+      _toast('Video çok büyük (en fazla 30 MB). Daha kısa çek.');
+      return;
+    }
+    var secs = 0;
+    try {
+      final c = VideoPlayerController.file(f);
+      await c.initialize();
+      secs = c.value.duration.inSeconds;
+      await c.dispose();
+    } catch (_) {}
+    await _sendBlob('video', f, x.name.isEmpty ? 'video.mp4' : x.name, size, extra: {'seconds': secs});
+  }
+
+  Future<void> _pickFile() async {
+    final r = await FilePicker.platform.pickFiles(withData: false);
+    if (r == null || r.files.isEmpty) return;
+    final pf = r.files.single;
+    final path = pf.path;
+    if (path == null) return;
+    final f = File(path);
+    final size = await f.length();
+    if (size > Blobs.maxBytes) {
+      _toast('Dosya çok büyük (en fazla 30 MB)');
+      return;
+    }
+    await _sendBlob('file', f, pf.name, size);
+  }
+
+  Future<void> _sendLocation() async {
+    _toast('Konum alınıyor…');
+    final loc = await NativeLoc.current();
+    if (loc == null) {
+      _toast('Konum alınamadı. Konum iznini ve GPS\'i kontrol et.');
+      return;
+    }
+    await _send({'type': 'location', 'lat': loc.$1, 'lng': loc.$2});
+  }
+
+  Future<void> _saveVideo(File f) async {
+    try {
+      if (!await Gal.hasAccess()) await Gal.requestAccess();
+      await Gal.putVideo(f.path);
+      _toast('Galeriye kaydedildi');
+    } catch (_) {
+      _toast('Kaydedilemedi');
+    }
+  }
+
+  void _attachSheet() {
+    Widget item(IconData icon, Color color, String label, VoidCallback onTap) => InkWell(
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+          child: SizedBox(
+            width: 92,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              CircleAvatar(radius: 28, backgroundColor: color, child: Icon(icon, color: Colors.white, size: 28)),
+              const SizedBox(height: 6),
+              Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+            ]),
+          ),
+        );
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 18, 12, 18),
+          child: Wrap(alignment: WrapAlignment.center, runSpacing: 18, spacing: 6, children: [
+            item(Icons.photo_library_rounded, const Color(0xFF7C3AED), 'Galeri', () => _pickPhoto(ImageSource.gallery)),
+            item(Icons.photo_camera_rounded, const Color(0xFFDB2777), 'Kamera', () => _pickPhoto(ImageSource.camera)),
+            item(Icons.videocam_rounded, const Color(0xFFEA580C), 'Video çek', () => _pickVideo(ImageSource.camera)),
+            item(Icons.video_library_rounded, const Color(0xFF0369A1), 'Galeriden video', () => _pickVideo(ImageSource.gallery)),
+            item(Icons.insert_drive_file_rounded, const Color(0xFF2563EB), 'Belge', _pickFile),
+            item(Icons.location_on_rounded, const Color(0xFF15803D), 'Konum', _sendLocation),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  // ───────────────────────── duvar kağıdı / dışa aktar
+
+  Future<void> _wallpaperSheet() async {
+    const colors = [
+      'EFEAE2', 'DCF8C6', 'FFE4EC', 'E3F2FD', 'FFF9C4', 'E8EAF6', 'D7CCC8', '263238',
+    ];
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Sohbet duvar kağıdı', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            Wrap(spacing: 12, runSpacing: 12, children: [
+              for (final c in colors)
+                GestureDetector(
+                  onTap: () {
+                    Prefs.setWall('c:$c');
+                    Navigator.pop(ctx);
+                  },
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: Color(int.parse('FF$c', radix: 16)),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: const Color(0x33000000)),
+                    ),
+                  ),
+                ),
+            ]),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.photo_outlined),
+              title: const Text('Galeriden seç'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final x = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1600, imageQuality: 85);
+                if (x == null) return;
+                final dir = await getApplicationDocumentsDirectory();
+                final dest = File('${dir.path}/wall_${DateTime.now().millisecondsSinceEpoch}.jpg');
+                await File(x.path).copy(dest.path);
+                Prefs.setWall('f:${dest.path}');
+              },
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.restart_alt_rounded),
+              title: const Text('Varsayılan desen'),
+              onTap: () {
+                Prefs.setWall('doodle');
+                Navigator.pop(ctx);
+              },
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _wallpaper() {
+    return ValueListenableBuilder<String>(
+      valueListenable: Prefs.wall,
+      builder: (_, w, __) {
+        if (w.startsWith('c:')) {
+          return Positioned.fill(child: ColoredBox(color: Color(int.parse('FF${w.substring(2)}', radix: 16))));
+        }
+        if (w.startsWith('f:')) {
+          final f = File(w.substring(2));
+          if (f.existsSync()) {
+            return Positioned.fill(
+              child: Unfilter(child: Image.file(f, fit: BoxFit.cover)),
+            );
+          }
+        }
+        return const Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: DoodlePainter())));
+      },
+    );
+  }
+
+  Future<void> _export() async {
+    try {
+      _toast('Hazırlanıyor…');
+      final snap = await messages.where('type', isEqualTo: 'text').get();
+      final rows = snap.docs.map((d) => d.data()).toList()
+        ..sort((a, b) => _timeOf(a).compareTo(_timeOf(b)));
+      final b = StringBuffer('Liyos sohbeti: $_title\n\n');
+      for (final m in rows) {
+        final when = _timeOf(m);
+        final who = m['from'] == Session.uid ? 'Ben' : Profiles.nameOf((m['from'] as String?) ?? '', widget.peerName);
+        b.writeln('[${Fmt.dayLabel(when)} ${Fmt.hm(when)}] $who: ${m['text'] ?? ''}');
+      }
+      final dir = await getTemporaryDirectory();
+      final f = File('${dir.path}/liyos_sohbet.txt');
+      await f.writeAsString(b.toString());
+      await OpenFilex.open(f.path);
+    } catch (_) {
+      _toast('Dışa aktarılamadı');
     }
   }
 
@@ -508,6 +774,39 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               _forward(m);
             },
           ),
+          ListTile(
+            leading: Icon(Prefs.isStarred(chatId, id) ? Icons.star_rounded : Icons.star_border_rounded),
+            title: Text(Prefs.isStarred(chatId, id) ? 'Yıldızı kaldır' : 'Yıldızla'),
+            onTap: () async {
+              Navigator.pop(ctx);
+              await Prefs.toggleStar(chatId, id);
+              if (mounted) setState(() {});
+            },
+          ),
+          if (m['type'] == 'text' && m['from'] == Session.uid)
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Düzenle'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editDialog(id, (m['text'] as String?) ?? '');
+              },
+            ),
+          if (m['type'] == 'video')
+            ListTile(
+              leading: const Icon(Icons.download_rounded),
+              title: const Text('Galeriye kaydet'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                try {
+                  final f = await Blobs.download(
+                      m['blob'] as String, (m['chunks'] as num).toInt(), (m['name'] as String?) ?? 'video.mp4');
+                  await _saveVideo(f);
+                } catch (_) {
+                  _toast('Kaydedilemedi');
+                }
+              },
+            ),
           if (m['type'] == 'image')
             ListTile(
               leading: const Icon(Icons.download_rounded),
@@ -595,16 +894,42 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 6, 0),
             child: Row(children: [
-              const Text('Emoji', style: TextStyle(fontSize: 14, color: C.grey, fontWeight: FontWeight.w600)),
-              const Spacer(),
-              IconButton(
-                icon: const Icon(Icons.backspace_outlined, color: C.icon),
-                onPressed: _backspaceEmoji,
+              TextButton(
+                onPressed: () => setState(() => stickerTab = false),
+                child: Text('Emoji',
+                    style: TextStyle(fontSize: 14, color: stickerTab ? C.grey : C.brand, fontWeight: FontWeight.w700)),
               ),
+              TextButton(
+                onPressed: () => setState(() => stickerTab = true),
+                child: Text('Çıkartma',
+                    style: TextStyle(fontSize: 14, color: stickerTab ? C.brand : C.grey, fontWeight: FontWeight.w700)),
+              ),
+              const Spacer(),
+              if (!stickerTab)
+                IconButton(
+                  icon: const Icon(Icons.backspace_outlined, color: C.icon),
+                  onPressed: _backspaceEmoji,
+                ),
             ]),
           ),
           Expanded(
-            child: GridView.count(
+            child: stickerTab
+                ? GridView.count(
+                    crossAxisCount: 4,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    children: [
+                      for (final e in _stickerSet)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            setState(() => showEmoji = false);
+                            _send({'type': 'sticker', 'text': e});
+                          },
+                          child: Center(child: Text(e, style: const TextStyle(fontSize: 44))),
+                        ),
+                    ],
+                  )
+                : GridView.count(
               crossAxisCount: 8,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               children: [
@@ -655,22 +980,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return t is Timestamp ? t.toDate() : DateTime.now();
   }
 
-  String get _title => widget.group ? widget.peerName : Profiles.nameOf(widget.peerUid, widget.peerName);
+  String get _title =>
+      (widget.group || widget.peerUid == Session.uid) ? widget.peerName : Profiles.nameOf(widget.peerUid, widget.peerName);
 
   @override
   Widget build(BuildContext context) {
     final status = _status();
     return PopScope(
-      canPop: !showEmoji,
+      canPop: !showEmoji && !searching,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && showEmoji) setState(() => showEmoji = false);
+        if (didPop) return;
+        if (showEmoji) {
+          setState(() => showEmoji = false);
+        } else if (searching) {
+          setState(() {
+            searching = false;
+            query = '';
+            searchCtrl.clear();
+          });
+        }
       },
       child: Scaffold(
         backgroundColor: C.chatBg,
         appBar: AppBar(
           titleSpacing: 0,
           leadingWidth: 40,
-          title: Row(children: [
+          title: searching
+              ? TextField(
+                  controller: searchCtrl,
+                  autofocus: true,
+                  style: const TextStyle(fontSize: 17),
+                  decoration: const InputDecoration(
+                    hintText: 'Sohbette ara…',
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                  ),
+                  onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
+                )
+              : Row(children: [
             widget.group
                 ? const GroupAvatar(size: 40)
                 : Avatar(id: widget.peerUid, name: widget.peerName, size: 40),
@@ -689,13 +1038,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ]),
             ),
           ]),
-          actions: [
-            if (!widget.group)
+          actions: searching
+              ? [
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(() {
+                      searching = false;
+                      query = '';
+                      searchCtrl.clear();
+                    }),
+                  ),
+                ]
+              : [
+            if (!widget.group && widget.peerUid != Session.uid)
               IconButton(
                 tooltip: 'Görüntülü ara',
                 icon: const Icon(Icons.videocam_outlined, size: 27),
                 onPressed: () => _startCall(true)),
-            if (!widget.group)
+            if (!widget.group && widget.peerUid != Session.uid)
               IconButton(
                 tooltip: 'Sesli ara',
                 icon: const Icon(Icons.call_outlined, size: 24),
@@ -706,12 +1066,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   final key = widget.group ? 'aile' : widget.peerUid;
                   Profiles.setMuted(key, !Profiles.iMuted(key));
                 }
+                if (v == 'search') setState(() => searching = true);
+                if (v == 'stars') setState(() => starOnly = !starOnly);
+                if (v == 'wall') _wallpaperSheet();
+                if (v == 'export') _export();
+                if (v == 'dark') Prefs.setDark(!Prefs.dark.value);
               },
               itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'mute',
-                  child: Text(Profiles.iMuted(widget.group ? 'aile' : widget.peerUid) ? 'Sesi aç' : 'Sessize al'),
-                ),
+                const PopupMenuItem(value: 'search', child: Text('Sohbette ara')),
+                PopupMenuItem(value: 'stars', child: Text(starOnly ? 'Tüm mesajları göster' : 'Yıldızlı mesajlar')),
+                if (!(widget.peerUid == Session.uid && !widget.group))
+                  PopupMenuItem(
+                    value: 'mute',
+                    child: Text(Profiles.iMuted(widget.group ? 'aile' : widget.peerUid) ? 'Sesi aç' : 'Sessize al'),
+                  ),
+                const PopupMenuItem(value: 'wall', child: Text('Duvar kağıdı')),
+                PopupMenuItem(value: 'dark', child: Text(Prefs.dark.value ? 'Açık tema' : 'Koyu tema')),
+                const PopupMenuItem(value: 'export', child: Text('Sohbeti dışa aktar')),
               ],
             ),
           ],
@@ -722,11 +1093,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
         body: Stack(
           children: [
-            const Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: DoodlePainter()))),
+            _wallpaper(),
             Column(
               children: [
                 Expanded(child: _messageList()),
                 if (replyTo != null) _replyBar(),
+                if (upProgress != null)
+                  LinearProgressIndicator(value: upProgress! > 0 ? upProgress : null, color: C.brand, minHeight: 3),
                 _inputBar(),
                 if (showEmoji) _emojiPanel(),
               ],
@@ -768,10 +1141,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             revokedBy[m['target'] as String] = (m['from'] as String?) ?? '';
           }
         }
-        final docs = all
+        // Düzenlemeler: hedef mesaj -> son düzenleme (eskiden yeniye)
+        final edits = <String, Map<String, dynamic>>{};
+        for (final d in all.reversed) {
+          final m = d.data();
+          if (m['type'] == 'edit' && m['target'] is String) edits[m['target'] as String] = m;
+        }
+        var docs = all
             .where((d) =>
-                d.data()['type'] != 'reaction' && d.data()['type'] != 'revoke' && !hidden.contains(d.id))
+                d.data()['type'] != 'reaction' &&
+                d.data()['type'] != 'revoke' &&
+                d.data()['type'] != 'edit' &&
+                !hidden.contains(d.id))
             .toList();
+        if (starOnly) docs = docs.where((d) => Prefs.isStarred(chatId, d.id)).toList();
+        if (query.isNotEmpty) {
+          docs = docs.where((d) {
+            final x = d.data();
+            final txt = ((edits[d.id]?['text'] ?? x['text']) as String?) ?? '';
+            return txt.toLowerCase().contains(query);
+          }).toList();
+        }
 
         if (docs.isEmpty) {
           return ListView(
@@ -783,7 +1173,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                  child: Text(widget.group ? 'Aile grubuna ilk mesajı yaz 👋' : '$_title ile ilk mesajını yaz 👋',
+                  child: Text(
+                      (query.isNotEmpty || starOnly)
+                          ? 'Sonuç bulunamadı'
+                          : (widget.group ? 'Aile grubuna ilk mesajı yaz 👋' : '$_title ile ilk mesajını yaz 👋'),
                       style: const TextStyle(fontSize: 14, color: C.grey)),
                 ),
               ),
@@ -798,7 +1191,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           itemCount: docs.length,
           itemBuilder: (context, i) {
             final doc = docs[i];
-            final d = doc.data();
+            final d = Map<String, dynamic>.from(doc.data());
+            final ed = edits[doc.id];
+            if (ed != null && ed['from'] == d['from'] && d['type'] == 'text') {
+              d['text'] = ed['text'];
+              d['edited'] = true;
+            }
             final older = i + 1 < docs.length ? docs[i + 1].data() : null;
             final when = _timeOf(d);
             final olderWhen = older == null ? null : _timeOf(older);
@@ -834,6 +1232,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   reactions: rx,
                   onLongPress: () => _onLongPress(doc.id, d, rx[Session.uid], isRevoked),
                   onSavePhoto: _savePhoto,
+                  onSaveVideo: _saveVideo,
+                  starred: Prefs.isStarred(chatId, doc.id),
                 ),
               ],
             );
@@ -954,9 +1354,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
       IconButton(
-        tooltip: 'Galeri',
+        tooltip: 'Ekle',
         icon: Transform.rotate(angle: -0.7, child: const Icon(Icons.attach_file, color: C.icon)),
-        onPressed: sending ? null : () => _pickPhoto(ImageSource.gallery),
+        onPressed: sending ? null : _attachSheet,
       ),
       if (!hasText)
         IconButton(
@@ -1103,6 +1503,8 @@ class _Bubble extends StatelessWidget {
   final Map<String, String> reactions;
   final VoidCallback onLongPress;
   final void Function(Uint8List bytes)? onSavePhoto;
+  final Future<void> Function(File)? onSaveVideo;
+  final bool starred;
   const _Bubble({
     required this.data,
     required this.id,
@@ -1117,6 +1519,8 @@ class _Bubble extends StatelessWidget {
     required this.reactions,
     required this.onLongPress,
     this.onSavePhoto,
+    this.onSaveVideo,
+    this.starred = false,
   });
 
   static final Map<String, Uint8List> _imageCache = {};
@@ -1135,6 +1539,8 @@ class _Bubble extends StatelessWidget {
       c = _tickBlue;
     }
     return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (starred) Icon(Icons.star_rounded, size: 13, color: color),
+      if (data['edited'] == true) Text('düzenlendi ', style: TextStyle(fontSize: 11, color: color)),
       Text(time, style: TextStyle(fontSize: 11.5, color: color)),
       if (icon != null) ...[
         const SizedBox(width: 3),
@@ -1216,7 +1622,7 @@ class _Bubble extends StatelessWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
             GestureDetector(
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => Scaffold(
+                builder: (_) => Unfilter(child: Scaffold(
                   backgroundColor: Colors.black,
                   appBar: AppBar(
                     backgroundColor: Colors.black,
@@ -1231,14 +1637,16 @@ class _Bubble extends StatelessWidget {
                     ],
                   ),
                   body: _PhotoViewer(bytes: bytes),
-                ),
+                )),
               )),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(7),
                 child: Stack(children: [
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 320),
-                    child: Image.memory(bytes, width: 250, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high),
+                    child: Unfilter(
+                        child: Image.memory(bytes,
+                            width: 250, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.high)),
                   ),
                   if (caption.isEmpty)
                     Positioned(
@@ -1277,6 +1685,24 @@ class _Bubble extends StatelessWidget {
           ]),
         );
         break;
+      case 'video':
+        content = VideoTile(data: data, meta: _meta(Colors.white), onSave: onSaveVideo);
+        break;
+      case 'file':
+        content = FileTile(data: data, meta: _meta(metaColor));
+        break;
+      case 'location':
+        content = LocationTile(data: data, meta: _meta(metaColor));
+        break;
+      case 'sticker':
+        content = Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+            Text((data['text'] as String?) ?? '🙂', style: const TextStyle(fontSize: 76)),
+            _meta(metaColor),
+          ]),
+        );
+        break;
       case 'voice':
         content = Padding(
           padding: const EdgeInsets.fromLTRB(4, 6, 10, 4),
@@ -1290,17 +1716,34 @@ class _Bubble extends StatelessWidget {
         );
         break;
       default:
-        content = Stack(children: [
+        final link = LinkCard.firstUrl(caption);
+        final spans = <InlineSpan>[];
+        var pos = 0;
+        for (final mt in LinkCard.re.allMatches(caption)) {
+          if (mt.start > pos) spans.add(TextSpan(text: caption.substring(pos, mt.start)));
+          spans.add(TextSpan(
+              text: mt.group(0),
+              style: const TextStyle(color: Color(0xFF027EB5), decoration: TextDecoration.underline)));
+          pos = mt.end;
+        }
+        if (pos < caption.length) spans.add(TextSpan(text: caption.substring(pos)));
+        spans.add(WidgetSpan(child: SizedBox(width: (mine ? 64 : 44) + (data['edited'] == true ? 62 : 0), height: 10)));
+        final textPart = Stack(children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(9, 6, 9, 8),
             child: Text.rich(TextSpan(
-              text: caption,
               style: const TextStyle(fontSize: 16.5, color: C.text, height: 1.25),
-              children: [WidgetSpan(child: SizedBox(width: mine ? 64 : 44, height: 10))],
+              children: spans,
             )),
           ),
           Positioned(right: 8, bottom: 4, child: _meta(metaColor)),
         ]);
+        content = link == null
+            ? textPart
+            : Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                LinkCard(url: link),
+                textPart,
+              ]);
     }
 
     final quote = revoked ? null : _quote();
@@ -1335,14 +1778,16 @@ class _Bubble extends StatelessWidget {
             children: [
               GestureDetector(
                 onLongPress: onLongPress,
-                child: CustomPaint(
-                  painter: _BubblePainter(color: mine ? C.bubbleOut : Colors.white, mine: mine, tail: tail),
-                  child: Padding(
-                    padding:
-                        EdgeInsets.only(left: mine ? 0 : _BubblePainter.t, right: mine ? _BubblePainter.t : 0),
-                    child: content,
-                  ),
-                ),
+                child: (!revoked && data['type'] == 'sticker')
+                    ? content
+                    : CustomPaint(
+                        painter: _BubblePainter(color: mine ? C.bubbleOut : Colors.white, mine: mine, tail: tail),
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                              left: mine ? 0 : _BubblePainter.t, right: mine ? _BubblePainter.t : 0),
+                          child: content,
+                        ),
+                      ),
               ),
               if (reactions.isNotEmpty) _reactionChip(),
             ],
@@ -1375,6 +1820,7 @@ class _VoicePlayerState extends State<_VoicePlayer> {
   final player = AudioPlayer();
   bool playing = false;
   double progress = 0;
+  double rate = 1;
   StreamSubscription? doneSub;
   StreamSubscription? posSub;
 
@@ -1422,6 +1868,9 @@ class _VoicePlayerState extends State<_VoicePlayer> {
       await file.writeAsBytes(Uint8List.fromList(base64Decode(widget.base64)));
     }
     await player.play(DeviceFileSource(file.path));
+    try {
+      await player.setPlaybackRate(rate);
+    } catch (_) {}
     setState(() => playing = true);
   }
 
@@ -1460,6 +1909,22 @@ class _VoicePlayerState extends State<_VoicePlayer> {
             const SizedBox(height: 4),
             Row(children: [
               Text(Fmt.secs(widget.seconds), style: const TextStyle(fontSize: 11.5, color: C.grey)),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () async {
+                  final next = rate == 1 ? 1.5 : (rate == 1.5 ? 2.0 : 1.0);
+                  setState(() => rate = next);
+                  try {
+                    await player.setPlaybackRate(next);
+                  } catch (_) {}
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(color: const Color(0x14000000), borderRadius: BorderRadius.circular(8)),
+                  child: Text(rate == 1 ? '1x' : (rate == 1.5 ? '1.5x' : '2x'),
+                      style: const TextStyle(fontSize: 11.5, color: C.icon, fontWeight: FontWeight.w700)),
+                ),
+              ),
               const Spacer(),
               widget.meta,
             ]),
@@ -1521,7 +1986,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
           maxScale: 8,
           clipBehavior: Clip.hardEdge,
           child: SizedBox.expand(
-            child: Image.memory(widget.bytes, fit: BoxFit.contain, filterQuality: FilterQuality.high),
+            child: Unfilter(child: Image.memory(widget.bytes, fit: BoxFit.contain, filterQuality: FilterQuality.high)),
           ),
         ),
       ),

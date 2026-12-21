@@ -14,6 +14,14 @@ String previewOfMessage(Map<String, dynamic> m) {
       return t.isEmpty ? '📷 Fotoğraf' : '📷 $t';
     case 'voice':
       return '🎤 Sesli mesaj';
+    case 'video':
+      return '🎥 Video';
+    case 'file':
+      return '📎 ${(m['name'] as String?) ?? 'Belge'}';
+    case 'location':
+      return '📍 Konum';
+    case 'sticker':
+      return '${(m['text'] as String?) ?? '🙂'} Çıkartma';
     default:
       return (m['text'] as String?) ?? '';
   }

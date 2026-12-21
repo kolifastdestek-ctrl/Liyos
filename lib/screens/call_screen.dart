@@ -5,10 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../dark.dart';
+import '../fx.dart';
 import '../services/push.dart';
 import '../services/call_native.dart';
 import '../services/call_service.dart';
 import '../services/ringtone.dart';
+import '../session.dart';
 import '../theme.dart';
 
 class CallScreen extends StatefulWidget {
@@ -48,6 +51,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    CallService.active++;
     call = CallService(callId: widget.callId, isCaller: widget.isCaller, video: widget.video);
     status = widget.isCaller ? 'Aranıyor…' : 'Bağlanıyor…';
     _start();
@@ -86,7 +90,9 @@ class _CallScreenState extends State<CallScreen> {
       });
     };
     call.onEnded = (s) {
-      if (s == 'rejected') {
+      if (s == 'busy') {
+        _finish('Meşgul, daha sonra tekrar dene');
+      } else if (s == 'rejected') {
         _finish('Arama reddedildi');
       } else if (s == 'failed') {
         _finish('Bağlantı kurulamadı');
@@ -143,6 +149,57 @@ class _CallScreenState extends State<CallScreen> {
     return d.label.isNotEmpty ? d.label : d.deviceId;
   }
 
+  Future<void> _pickFx() async {
+    await showModalBottomSheet(
+      context: context,
+      builder: (c) {
+        final cur = call.fx.value;
+        var filter = (cur?['filter'] as num?)?.toInt() ?? 0;
+        var effect = (cur?['effect'] as String?) ?? 'none';
+        return StatefulBuilder(builder: (c, setS) {
+          void apply() => call.setFx({'filter': filter, 'effect': effect, 'by': Session.uid});
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Filtre', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Wrap(spacing: 8, children: [
+                  for (var i = 0; i < Fx.filterNames.length; i++)
+                    ChoiceChip(
+                      label: Text(Fx.filterNames[i]),
+                      selected: filter == i,
+                      onSelected: (_) {
+                        setS(() => filter = i);
+                        apply();
+                      },
+                    ),
+                ]),
+                const SizedBox(height: 12),
+                const Text('Efekt', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Wrap(spacing: 8, children: [
+                  for (var i = 0; i < Fx.effectNames.length; i++)
+                    ChoiceChip(
+                      label: Text(Fx.effectNames[i]),
+                      selected: effect == Fx.effectKeys[i],
+                      onSelected: (_) {
+                        setS(() => effect = Fx.effectKeys[i]);
+                        apply();
+                      },
+                    ),
+                ]),
+                const SizedBox(height: 6),
+                const Text('Seçtiğin filtre ve efekti karşı taraf da görür.',
+                    style: TextStyle(fontSize: 12.5, color: C.grey)),
+              ]),
+            ),
+          );
+        });
+      },
+    );
+  }
+
   Future<void> _pickOutput() async {
     final outs = await call.audioOutputs();
     if (!mounted) return;
@@ -183,6 +240,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    CallService.active = CallService.active > 0 ? CallService.active - 1 : 0;
     ticker?.cancel();
     noAnswer?.cancel();
     Ringtone.stop();
@@ -203,7 +261,8 @@ class _CallScreenState extends State<CallScreen> {
   @override
   Widget build(BuildContext context) {
     final showRemoteVideo = widget.video && hasRemote && connected;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    return Unfilter(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
       value: darkSystemBars,
       child: PopScope(
       canPop: false,
@@ -220,8 +279,17 @@ class _CallScreenState extends State<CallScreen> {
                     child: Container(
                       color: C.callPanel,
                       child: showRemoteVideo
-                          ? RTCVideoView(call.remoteRenderer,
-                              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+                          ? ValueListenableBuilder<Map<String, dynamic>?>(
+                              valueListenable: call.fx,
+                              builder: (_, f, __) => Stack(fit: StackFit.expand, children: [
+                                Fx.filtered(
+                                  (f?['filter'] as num?)?.toInt() ?? 0,
+                                  RTCVideoView(call.remoteRenderer,
+                                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                                ),
+                                FxOverlay(effect: (f?['effect'] as String?) ?? 'none'),
+                              ]),
+                            )
                           : _infoPanel(),
                     ),
                   ),
@@ -254,8 +322,14 @@ class _CallScreenState extends State<CallScreen> {
                     child: Container(
                       color: C.callBtn,
                       child: camOn
-                          ? RTCVideoView(call.localRenderer,
-                              mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+                          ? ValueListenableBuilder<Map<String, dynamic>?>(
+                              valueListenable: call.fx,
+                              builder: (_, f, __) => Fx.filtered(
+                                (f?['filter'] as num?)?.toInt() ?? 0,
+                                RTCVideoView(call.localRenderer,
+                                    mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                              ),
+                            )
                           : const Center(child: Icon(Icons.videocam_off, color: Colors.white54, size: 36)),
                     ),
                   ),
@@ -278,6 +352,7 @@ class _CallScreenState extends State<CallScreen> {
                       }),
                     if (widget.video)
                       _btn(Icons.cameraswitch, 'Çevir', () => call.switchCamera()),
+                    if (widget.video) _btn(Icons.auto_awesome, 'Efekt', _pickFx),
                     _btn(Icons.volume_up, 'Ses', _pickOutput),
                     _btn(Icons.call_end, 'Kapat', _hangUp, color: C.red, size: 80),
                   ],
@@ -288,7 +363,7 @@ class _CallScreenState extends State<CallScreen> {
           ),
         ),
       ),
-    ));
+    )));
   }
 
   Widget _infoPanel() {

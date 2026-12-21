@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../dark.dart';
 import '../services/call_service.dart';
 import '../services/ringtone.dart';
 import '../theme.dart';
@@ -33,6 +34,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
   @override
   void initState() {
     super.initState();
+    CallService.active++;
     Ringtone.playIncoming();
     sub = CallService.calls.doc(widget.callId).snapshots().listen((s) {
       final status = s.data()?['status'];
@@ -71,6 +73,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 
   @override
   void dispose() {
+    CallService.active = CallService.active > 0 ? CallService.active - 1 : 0;
     sub?.cancel();
     Ringtone.stop();
     super.dispose();
@@ -78,7 +81,8 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
+    return Unfilter(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
       value: darkSystemBars,
       child: PopScope(
       canPop: false,
@@ -108,7 +112,7 @@ class _IncomingCallScreenState extends State<IncomingCallScreen> {
           ),
         ),
       ),
-    ));
+    )));
   }
 
   Widget _btn(IconData icon, String label, Color color, VoidCallback onTap) {

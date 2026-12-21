@@ -2,7 +2,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
+import 'dark.dart';
 import 'firebase_options.dart';
+import 'services/prefs.dart';
 import 'lock_gate.dart';
 import 'screens/home_screen.dart';
 import 'services/app_lock.dart';
@@ -19,6 +21,7 @@ Future<void> main() async {
   }
   await Session.load();
   await AppLock.load();
+  await Prefs.load();
   runApp(const LiyosApp());
 }
 
@@ -40,7 +43,7 @@ class LiyosApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       home: home,
-      builder: (context, child) => LockGate(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => DarkWrap(child: LockGate(child: child ?? const SizedBox.shrink())),
     );
   }
 }

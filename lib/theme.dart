@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'dark.dart';
 import 'services/profiles.dart';
 
 class C {
@@ -117,7 +118,8 @@ class Avatar extends StatelessWidget {
         final photo = Profiles.photoOf(id);
         if (photo != null) {
           return ClipOval(
-            child: Image.memory(photo, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
+            child: Unfilter(
+                child: Image.memory(photo, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true)),
           );
         }
         final shown = Profiles.nameOf(id, name);

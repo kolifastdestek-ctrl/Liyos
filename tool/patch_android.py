@@ -21,6 +21,8 @@ perms = [
     "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
     "android.permission.USE_BIOMETRIC",
     "android.permission.BLUETOOTH",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MICROPHONE",
     "android.permission.FOREGROUND_SERVICE_CAMERA",
@@ -180,6 +182,11 @@ import android.os.Build
 import android.os.Bundle
 import android.net.Uri
 import android.view.WindowManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -217,6 +224,10 @@ class MainActivity : FlutterFragmentActivity() {
                 result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/loc")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "get") getLocation(result) else result.notImplemented()
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/callsvc")
             .setMethodCallHandler { call, result ->
                 try {
@@ -260,6 +271,55 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun getLocation(result: MethodChannel.Result) {
+        try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            var best: Location? = null
+            for (p in lm.getProviders(true)) {
+                val l: Location? = try { lm.getLastKnownLocation(p) } catch (e: SecurityException) { null }
+                if (l != null && (best == null || l.time > best.time)) best = l
+            }
+            val b = best
+            if (b != null && System.currentTimeMillis() - b.time < 120000L) {
+                result.success(hashMapOf("lat" to b.latitude, "lng" to b.longitude))
+                return
+            }
+            val provs = lm.getProviders(true).filter { it != LocationManager.PASSIVE_PROVIDER }
+            if (provs.isEmpty()) {
+                if (b != null) result.success(hashMapOf("lat" to b.latitude, "lng" to b.longitude))
+                else result.success(null)
+                return
+            }
+            val finished = booleanArrayOf(false)
+            val ls = ArrayList<LocationListener>()
+            val finish: (Location?) -> Unit = { loc ->
+                if (!finished[0]) {
+                    finished[0] = true
+                    for (x in ls) {
+                        try { lm.removeUpdates(x) } catch (e: Exception) { }
+                    }
+                    val r = loc ?: b
+                    if (r != null) result.success(hashMapOf("lat" to r.latitude, "lng" to r.longitude))
+                    else result.success(null)
+                }
+            }
+            for (p in provs) {
+                val l = object : LocationListener {
+                    override fun onLocationChanged(location: Location) { finish(location) }
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) { }
+                    override fun onProviderEnabled(provider: String) { }
+                    override fun onProviderDisabled(provider: String) { }
+                }
+                ls.add(l)
+                @Suppress("DEPRECATION")
+                lm.requestSingleUpdate(p, l, Looper.getMainLooper())
+            }
+            Handler(Looper.getMainLooper()).postDelayed({ finish(null) }, 15000L)
+        } catch (e: Exception) {
+            result.success(null)
+        }
     }
 
     @Suppress("DEPRECATION")

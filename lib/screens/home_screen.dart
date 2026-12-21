@@ -14,6 +14,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../format.dart';
+import '../services/prefs.dart';
+import 'status_screen.dart';
 import '../services/call_service.dart';
 import '../services/chat_state.dart';
 import '../services/profiles.dart';
@@ -111,6 +113,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           continue; // eski, cevapsız kalmış arama
         }
         shownCalls.add(ch.doc.id);
+        if (CallService.active > 0) {
+          // Başka bir görüşmedeyim: arayana "meşgul" bildir.
+          ch.doc.reference.update({'status': 'rejected', 'busy': true}).catchError((_) {});
+          continue;
+        }
         if (!mounted) return;
         Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => IncomingCallScreen(
@@ -498,7 +505,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       appBar: AppBar(
         titleSpacing: 20,
         title: Text(
-          tab == 0 ? 'Liyos' : 'Aramalar',
+          tab == 0 ? 'Liyos' : (tab == 1 ? 'Aramalar' : 'Durum'),
           style: TextStyle(
             color: tab == 0 ? C.brand : C.text,
             fontSize: tab == 0 ? 26 : 22,
@@ -520,6 +527,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (v == 'members') _manageMembers();
               if (v == 'about') _about();
               if (v == 'lock') _toggleLock();
+              if (v == 'dark') Prefs.setDark(!Prefs.dark.value);
               if (v == 'profile') {
                 Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
               }
@@ -529,6 +537,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (Session.isParent) const PopupMenuItem(value: 'members', child: Text('Aile üyeleri')),
               const PopupMenuItem(value: 'profile', child: Text('Profilim')),
               PopupMenuItem(value: 'lock', child: Text(AppLock.enabled ? 'Uygulama kilidini kapat' : 'Uygulama kilidi')),
+              PopupMenuItem(value: 'dark', child: Text(Prefs.dark.value ? 'Açık tema' : 'Koyu tema')),
               const PopupMenuItem(value: 'about', child: Text('Uygulama hakkında')),
             ],
           ),
@@ -551,9 +560,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ]),
                 ),
         ),
-        Expanded(child: tab == 0 ? _chats() : _calls()),
+        Expanded(child: tab == 0 ? _chats() : (tab == 1 ? _calls() : const StatusTab())),
       ]),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: tab == 2 ? null : FloatingActionButton(
         onPressed: () => _pickMember(forCall: tab == 1),
         backgroundColor: C.brand,
         foregroundColor: Colors.white,
@@ -580,6 +589,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               icon: Icon(Icons.call_outlined),
               selectedIcon: Icon(Icons.call, color: C.greenDark),
               label: 'Aramalar',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.donut_large_outlined),
+              selectedIcon: Icon(Icons.donut_large, color: C.greenDark),
+              label: 'Durum',
             ),
           ],
         ),
@@ -684,6 +698,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             peerName: 'Aile grubu',
             group: true,
             onTap: _openGroup,
+          ),
+        if (q.isEmpty || 'kendime not'.contains(q))
+          _ChatTile(
+            key: const ValueKey('kendime-not'),
+            peerUid: Session.uid,
+            peerName: 'Kendime not',
+            onTap: () => _openChat(Session.uid, 'Kendime not', 'Notlarım'),
           ),
         if (people == null)
           const Padding(
@@ -980,7 +1001,12 @@ class _ChatTileState extends State<_ChatTile> {
               if (m['type'] == 'revoke' && m['target'] is String) revoked.add(m['target'] as String);
             }
             final shown =
-                docs.where((d) => d.data()['type'] != 'reaction' && d.data()['type'] != 'revoke').toList();
+                docs
+                    .where((d) =>
+                        d.data()['type'] != 'reaction' &&
+                        d.data()['type'] != 'revoke' &&
+                        d.data()['type'] != 'edit')
+                    .toList();
             final lastDoc = shown.isEmpty ? null : shown.first;
             final last = lastDoc?.data();
 
@@ -1045,6 +1071,21 @@ class _ChatTileState extends State<_ChatTile> {
                 kindIcon = Icons.mic;
                 preview = 'Sesli mesaj (${Fmt.secs((last!['seconds'] as num?)?.toInt() ?? 0)})';
                 break;
+              case 'video':
+                kindIcon = Icons.videocam;
+                preview = 'Video';
+                break;
+              case 'file':
+                kindIcon = Icons.insert_drive_file;
+                preview = (last!['name'] as String?) ?? 'Belge';
+                break;
+              case 'location':
+                kindIcon = Icons.location_on;
+                preview = 'Konum';
+                break;
+              case 'sticker':
+                preview = '${(last!['text'] as String?) ?? ''} Çıkartma';
+                break;
               default:
                 preview = (last!['text'] as String?) ?? '';
             }
@@ -1067,7 +1108,10 @@ class _ChatTileState extends State<_ChatTile> {
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Row(children: [
                         Expanded(
-                          child: Text(widget.group ? widget.peerName : Profiles.nameOf(widget.peerUid, widget.peerName),
+                          child: Text(
+                              (widget.group || widget.peerUid == Session.uid)
+                                  ? widget.peerName
+                                  : Profiles.nameOf(widget.peerUid, widget.peerName),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: C.text)),

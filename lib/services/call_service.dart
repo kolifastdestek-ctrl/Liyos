@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../session.dart';
@@ -20,6 +21,19 @@ class CallService {
   StreamSubscription? _candSub;
   bool _remoteSet = false;
   final List<RTCIceCandidate> _pendingCandidates = [];
+
+  /// Açık arama sayısı (meşgul bilgisi için).
+  static int active = 0;
+
+  /// Görüntülü aramadaki filtre/efekt (iki taraf da aynı görür).
+  final ValueNotifier<Map<String, dynamic>?> fx = ValueNotifier(null);
+
+  int _rev = 0;
+  int _appliedAnswerRev = -1;
+  int _handledOfferRev = 0;
+  int _restarts = 0;
+  Timer? _restartTimer;
+  Timer? _failTimer;
 
   void Function()? onRemoteStream;
   void Function()? onConnected;
@@ -83,9 +97,24 @@ class CallService {
     };
     pc!.onConnectionState = (state) {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _restartTimer?.cancel();
+        _restartTimer = null;
+        _failTimer?.cancel();
+        _failTimer = null;
+        _restarts = 0;
         onConnected?.call();
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
+        // Ağ değişti (Wi-Fi <-> mobil veri): birkaç saniye bekle, düzelmezse bağlantıyı yenile.
+        _restartTimer ??= Timer(const Duration(seconds: 4), () {
+          _restartTimer = null;
+          _restartIce();
+        });
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
-        onEnded?.call('failed');
+        _restartIce();
+        _failTimer ??= Timer(const Duration(seconds: 25), () {
+          _failTimer = null;
+          onEnded?.call('failed');
+        });
       }
     };
     try {
@@ -113,14 +142,21 @@ class CallService {
     _callSub = callRef.snapshots().listen((snap) async {
       final d = snap.data();
       if (d == null) return;
-      if (d['answer'] != null && !_remoteSet) {
-        _remoteSet = true;
+      fx.value = d['fx'] is Map ? Map<String, dynamic>.from(d['fx'] as Map) : null;
+      final ansRev = (d['answerRev'] as num?)?.toInt() ?? 0;
+      if (d['answer'] != null && ansRev == _rev && _appliedAnswerRev != _rev) {
+        _appliedAnswerRev = _rev;
         final a = d['answer'] as Map<String, dynamic>;
         await pc!.setRemoteDescription(RTCSessionDescription(a['sdp'] as String?, a['type'] as String?));
+        _remoteSet = true;
         await _flushCandidates();
       }
       final status = d['status'] as String?;
-      if (status == 'ended' || status == 'rejected') onEnded?.call(status!);
+      if (status == 'rejected' && d['busy'] == true) {
+        onEnded?.call('busy');
+      } else if (status == 'ended' || status == 'rejected') {
+        onEnded?.call(status!);
+      }
     });
     _listenCandidates('calleeCandidates');
   }
@@ -148,10 +184,58 @@ class CallService {
       'answered': true,
     });
     _listenCandidates('callerCandidates');
-    _callSub = callRef.snapshots().listen((s) {
-      final status = s.data()?['status'] as String?;
-      if (status == 'ended') onEnded?.call('ended');
+    _callSub = callRef.snapshots().listen((s) async {
+      final dd = s.data();
+      if (dd == null) return;
+      fx.value = dd['fx'] is Map ? Map<String, dynamic>.from(dd['fx'] as Map) : null;
+      final status = dd['status'] as String?;
+      if (status == 'ended') {
+        onEnded?.call('ended');
+        return;
+      }
+      // Arayan bağlantıyı yeniledi (ağ değişimi): yeni teklife cevap ver.
+      final rev = (dd['rev'] as num?)?.toInt() ?? 0;
+      if (rev > _handledOfferRev && dd['offer'] != null) {
+        _handledOfferRev = rev;
+        try {
+          final oo = dd['offer'] as Map<String, dynamic>;
+          await pc!.setRemoteDescription(RTCSessionDescription(oo['sdp'] as String?, oo['type'] as String?));
+          final a2 = await pc!.createAnswer();
+          await pc!.setLocalDescription(a2);
+          await callRef.update({
+            'answer': {'type': a2.type, 'sdp': a2.sdp},
+            'answerRev': rev,
+          });
+        } catch (_) {}
+      }
     });
+  }
+
+  /// Bağlantı koptuysa (yalnızca arayan taraf) ICE'ı yenileyip yeni teklif gönderir.
+  Future<void> _restartIce() async {
+    if (!isCaller || pc == null || _restarts >= 4) return;
+    _restarts++;
+    try {
+      try {
+        await (pc as dynamic).restartIce();
+      } catch (_) {}
+      _rev++;
+      final offer = await pc!.createOffer({
+        'mandatory': {'IceRestart': true}
+      });
+      await pc!.setLocalDescription(offer);
+      await callRef.update({
+        'offer': {'type': offer.type, 'sdp': offer.sdp},
+        'rev': _rev,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setFx(Map<String, dynamic>? v) async {
+    fx.value = v;
+    try {
+      await callRef.update({'fx': v ?? FieldValue.delete()});
+    } catch (_) {}
   }
 
   void _listenCandidates(String collection) {
@@ -239,6 +323,8 @@ class CallService {
   }
 
   Future<void> dispose() async {
+    _restartTimer?.cancel();
+    _failTimer?.cancel();
     await _callSub?.cancel();
     await _candSub?.cancel();
     try {
