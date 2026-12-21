@@ -33,6 +33,17 @@ class CallService {
           'stun:stun1.l.google.com:19302',
           'stun:stun2.l.google.com:19302',
         ]
+      },
+      // Farklı ağlardaki (mobil veri / Wi-Fi) cihazlar için aktarma (TURN) sunucusu.
+      {
+        'urls': [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:80?transport=tcp',
+          'turn:openrelay.metered.ca:443',
+          'turns:openrelay.metered.ca:443?transport=tcp',
+        ],
+        'username': 'openrelayproject',
+        'credential': 'openrelayproject',
       }
     ],
     'sdpSemantics': 'unified-plan',
@@ -78,7 +89,7 @@ class CallService {
       }
     };
     try {
-      await Helper.setSpeakerphoneOn(true);
+      await Helper.setSpeakerphoneOnButPreferBluetooth();
     } catch (_) {}
   }
 
@@ -197,7 +208,27 @@ class CallService {
 
   Future<void> setSpeaker(bool on) async {
     try {
-      await Helper.setSpeakerphoneOn(on);
+      if (on) {
+        await Helper.setSpeakerphoneOnButPreferBluetooth();
+      } else {
+        await Helper.setSpeakerphoneOn(false);
+      }
+    } catch (_) {}
+  }
+
+  /// Telefondaki ses çıkışları (hoparlör, ahize, Bluetooth/araba, kulaklık).
+  Future<List<MediaDeviceInfo>> audioOutputs() async {
+    try {
+      final l = await navigator.mediaDevices.enumerateDevices();
+      return l.where((d) => d.kind == 'audiooutput').toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> selectOutput(String deviceId) async {
+    try {
+      await Helper.selectAudioOutput(deviceId);
     } catch (_) {}
   }
 

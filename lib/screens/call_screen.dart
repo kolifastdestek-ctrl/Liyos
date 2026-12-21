@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../services/push.dart';
+import '../services/call_native.dart';
 import '../services/call_service.dart';
 import '../services/ringtone.dart';
 import '../theme.dart';
@@ -61,8 +62,13 @@ class _CallScreenState extends State<CallScreen> {
       _finish('İzin verilmedi');
       return;
     }
+    // Bluetooth (araba/kulaklık) izni: verilmese de arama yapılır.
+    try {
+      await Permission.bluetoothConnect.request();
+    } catch (_) {}
     try {
       await call.init();
+      await CallNative.start(widget.video);
     } catch (e) {
       _finish('Kamera/mikrofon açılamadı');
       return;
@@ -99,6 +105,11 @@ class _CallScreenState extends State<CallScreen> {
       });
     } else {
       await call.answer();
+      noAnswer = Timer(const Duration(seconds: 35), () async {
+        if (connected) return;
+        await call.hangUp(status: 'ended');
+        _finish('Bağlantı kurulamadı');
+      });
     }
   }
 
@@ -108,10 +119,61 @@ class _CallScreenState extends State<CallScreen> {
     ticker?.cancel();
     noAnswer?.cancel();
     Ringtone.stop();
+    CallNative.stop();
     if (mounted) setState(() => status = msg);
     await call.dispose();
     await Future.delayed(const Duration(milliseconds: 900));
     if (mounted) Navigator.of(context).pop();
+  }
+
+  IconData _outIcon(MediaDeviceInfo d) {
+    final s = '${d.deviceId} ${d.label}'.toLowerCase();
+    if (s.contains('bluetooth')) return Icons.bluetooth_audio;
+    if (s.contains('wired') || s.contains('headset') || s.contains('headphone')) return Icons.headset;
+    if (s.contains('earpiece')) return Icons.phone_in_talk;
+    return Icons.volume_up;
+  }
+
+  String _outName(MediaDeviceInfo d) {
+    final s = '${d.deviceId} ${d.label}'.toLowerCase();
+    if (s.contains('bluetooth')) return d.label.isNotEmpty ? 'Bluetooth · ${d.label}' : 'Bluetooth / Araba';
+    if (s.contains('wired') || s.contains('headset') || s.contains('headphone')) return 'Kulaklık';
+    if (s.contains('earpiece')) return 'Telefon (kulak)';
+    if (s.contains('speaker')) return 'Hoparlör';
+    return d.label.isNotEmpty ? d.label : d.deviceId;
+  }
+
+  Future<void> _pickOutput() async {
+    final outs = await call.audioOutputs();
+    if (!mounted) return;
+    if (outs.length < 2) {
+      setState(() => speakerOn = !speakerOn);
+      call.setSpeaker(speakerOn);
+      return;
+    }
+    await showModalBottomSheet(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Ses çıkışı', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            ),
+            for (final d in outs)
+              ListTile(
+                leading: Icon(_outIcon(d)),
+                title: Text(_outName(d)),
+                onTap: () {
+                  Navigator.pop(c);
+                  call.selectOutput(d.deviceId);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _hangUp() async {
@@ -124,6 +186,7 @@ class _CallScreenState extends State<CallScreen> {
     ticker?.cancel();
     noAnswer?.cancel();
     Ringtone.stop();
+    CallNative.stop();
     if (!closing) {
       call.hangUp();
       call.dispose();
@@ -201,7 +264,9 @@ class _CallScreenState extends State<CallScreen> {
                 left: 0,
                 right: 0,
                 bottom: 28,
-                child: Row(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     _btn(micOn ? Icons.mic : Icons.mic_off, 'Mikrofon', () {
@@ -213,13 +278,10 @@ class _CallScreenState extends State<CallScreen> {
                       }),
                     if (widget.video)
                       _btn(Icons.cameraswitch, 'Çevir', () => call.switchCamera()),
-                    if (!widget.video)
-                      _btn(speakerOn ? Icons.volume_up : Icons.hearing, 'Hoparlör', () {
-                        setState(() => speakerOn = !speakerOn);
-                        call.setSpeaker(speakerOn);
-                      }),
+                    _btn(Icons.volume_up, 'Ses', _pickOutput),
                     _btn(Icons.call_end, 'Kapat', _hangUp, color: C.red, size: 80),
                   ],
+                  ),
                 ),
               ),
             ],

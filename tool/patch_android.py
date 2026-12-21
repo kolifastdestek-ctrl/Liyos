@@ -20,6 +20,10 @@ perms = [
     "android.permission.REQUEST_INSTALL_PACKAGES",
     "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION",
     "android.permission.USE_BIOMETRIC",
+    "android.permission.BLUETOOTH",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+    "android.permission.FOREGROUND_SERVICE_CAMERA",
 ]
 lines = "".join(
     f'    <uses-permission android:name="{p}"/>\n' for p in perms if p not in m
@@ -49,6 +53,10 @@ if "android.intent.action.SEND\"" not in m:
         m = m.replace("</activity>", share_filters + "</activity>", 1)
     else:
         m = re.sub(r"(<activity[^>]*?)\s*/>", lambda mo: mo.group(1) + ">" + share_filters + "</activity>", m, count=1)
+if "CallForegroundService" not in m:
+    m = m.replace("</application>",
+        '    <service android:name=".CallForegroundService" android:exported="false" '
+        'android:foregroundServiceType="microphone|camera"/>\n    </application>', 1)
 manifest.write_text(m)
 
 # 2) minSdk
@@ -171,6 +179,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.net.Uri
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -208,6 +217,26 @@ class MainActivity : FlutterFragmentActivity() {
                 result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/callsvc")
+            .setMethodCallHandler { call, result ->
+                try {
+                    val svc = Intent(this, CallForegroundService::class.java)
+                    if (call.method == "start") {
+                        svc.putExtra("video", call.argument<Boolean>("video") ?: false)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+                        runOnUiThread { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                        result.success(true)
+                    } else if (call.method == "stop") {
+                        stopService(svc)
+                        runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                        result.success(true)
+                    } else {
+                        result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.success(false)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/update")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -329,6 +358,56 @@ class MainActivity : FlutterFragmentActivity() {
             call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), attrs)
             nm.createNotificationChannel(call)
         }
+    }
+}
+""")
+
+(kt_dir / "CallForegroundService.kt").write_text("""package com.aileuygulama.liyos
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+
+class CallForegroundService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val video = intent?.getBooleanExtra("video", false) ?: false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel("arama_surerken", "Arama sürüyor", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val open = packageManager.getLaunchIntentForPackage(packageName)
+            val pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                Notification.Builder(this, "arama_surerken") else Notification.Builder(this)
+            var icon = resources.getIdentifier("ic_stat_liyos", "drawable", packageName)
+            if (icon == 0) icon = applicationInfo.icon
+            val n = b.setContentTitle("Liyos")
+                .setContentText(if (video) "Görüntülü arama sürüyor" else "Sesli arama sürüyor")
+                .setSmallIcon(icon)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (video) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                startForeground(4242, n, type)
+            } else {
+                startForeground(4242, n)
+            }
+        } catch (e: Exception) {
+        }
+        return START_NOT_STICKY
     }
 }
 """)
