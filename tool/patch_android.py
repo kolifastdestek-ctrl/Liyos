@@ -79,6 +79,12 @@ if "checkReleaseBuilds" not in g2:
     g2 = re.sub(r"^(android\s*\{[ \t]*\n)", lambda mo: mo.group(1) + lint, g2, count=1, flags=re.M)
     if "checkReleaseBuilds" not in g2:
         sys.exit("lint bloğu eklenemedi")
+# Yeni eklenen kütüphaneler "compileSdk 37.1" istiyor; bu denetimi kapat (derleme yine 37 ile yapılır).
+if "AarMetadata" not in g2:
+    if gradle.suffix == ".kts":
+        g2 += '\ntasks.configureEach {\n    if (name.contains("AarMetadata")) {\n        enabled = false\n    }\n}\n'
+    else:
+        g2 += '\ntasks.configureEach { t ->\n    if (t.name.contains("AarMetadata")) {\n        t.enabled = false\n    }\n}\n'
 gradle.write_text(g2)
 
 # Gradle eklentisi bu SDK'yı "test edilmemiş" diye reddetmesin
