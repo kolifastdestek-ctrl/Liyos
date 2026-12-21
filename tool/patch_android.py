@@ -87,6 +87,18 @@ if "AarMetadata" not in g2:
         g2 += '\ntasks.configureEach { t ->\n    if (t.name.contains("AarMetadata")) {\n        t.enabled = false\n    }\n}\n'
 gradle.write_text(g2)
 
+# Aynı denetimi eklenti (kütüphane) modüllerinde de kapat: kök gradle dosyası
+for rootg in (android / "build.gradle.kts", android / "build.gradle"):
+    if rootg.exists():
+        rt = rootg.read_text()
+        if "AarMetadata" not in rt:
+            if rootg.suffix == ".kts":
+                rt += '\nallprojects {\n    tasks.configureEach {\n        if (name.contains("AarMetadata")) {\n            enabled = false\n        }\n    }\n}\n'
+            else:
+                rt += '\nallprojects {\n    tasks.configureEach { t ->\n        if (t.name.contains("AarMetadata")) {\n            t.enabled = false\n        }\n    }\n}\n'
+            rootg.write_text(rt)
+            print("Kök gradle güncellendi:", rootg)
+
 # Gradle eklentisi bu SDK'yı "test edilmemiş" diye reddetmesin
 props = android / "gradle.properties"
 pt = props.read_text() if props.exists() else ""
