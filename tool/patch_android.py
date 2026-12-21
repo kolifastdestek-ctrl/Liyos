@@ -79,24 +79,43 @@ if "checkReleaseBuilds" not in g2:
     g2 = re.sub(r"^(android\s*\{[ \t]*\n)", lambda mo: mo.group(1) + lint, g2, count=1, flags=re.M)
     if "checkReleaseBuilds" not in g2:
         sys.exit("lint bloğu eklenemedi")
-# Yeni eklenen kütüphaneler "compileSdk 37.1" istiyor; bu denetimi kapat (derleme yine 37 ile yapılır).
-if "AarMetadata" not in g2:
-    if gradle.suffix == ".kts":
-        g2 += '\ntasks.configureEach {\n    if (name.contains("AarMetadata")) {\n        enabled = false\n    }\n}\n'
-    else:
-        g2 += '\ntasks.configureEach { t ->\n    if (t.name.contains("AarMetadata")) {\n        t.enabled = false\n    }\n}\n'
 gradle.write_text(g2)
 
-# Aynı denetimi eklenti (kütüphane) modüllerinde de kapat: kök gradle dosyası
+# Bazı eklentiler (kütüphane modülleri) eski compileSdk ile derleniyor, bağımlılıkları 36+ istiyor:
+# tüm alt projelerin compileSdk'sını 37'ye çek.
 for rootg in (android / "build.gradle.kts", android / "build.gradle"):
     if rootg.exists():
         rt = rootg.read_text()
-        if "AarMetadata" not in rt:
+        if "LIYOS_SDK" not in rt:
             if rootg.suffix == ".kts":
-                rt += '\nallprojects {\n    tasks.configureEach {\n        if (name.contains("AarMetadata")) {\n            enabled = false\n        }\n    }\n}\n'
+                hook = """// LIYOS_SDK
+subprojects {
+    afterEvaluate {
+        val ext = extensions.findByName("android")
+        if (ext != null) {
+            try {
+                ext.withGroovyBuilder { setProperty("compileSdk", 37) }
+            } catch (e: Exception) {
+                try {
+                    ext.withGroovyBuilder { "compileSdkVersion"(37) }
+                } catch (e2: Exception) {
+                }
+            }
+        }
+    }
+}
+"""
             else:
-                rt += '\nallprojects {\n    tasks.configureEach { t ->\n        if (t.name.contains("AarMetadata")) {\n            t.enabled = false\n        }\n    }\n}\n'
-            rootg.write_text(rt)
+                hook = """// LIYOS_SDK
+subprojects {
+    afterEvaluate { p ->
+        if (p.hasProperty('android')) {
+            p.android.compileSdkVersion 37
+        }
+    }
+}
+"""
+            rootg.write_text(hook + rt)
             print("Kök gradle güncellendi:", rootg)
 
 # Gradle eklentisi bu SDK'yı "test edilmemiş" diye reddetmesin
