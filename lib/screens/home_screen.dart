@@ -699,13 +699,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             group: true,
             onTap: _openGroup,
           ),
-        if (q.isEmpty || 'kendime not'.contains(q))
-          _ChatTile(
-            key: const ValueKey('kendime-not'),
-            peerUid: Session.uid,
-            peerName: 'Kendime not',
-            onTap: () => _openChat(Session.uid, 'Kendime not', 'Notlarım'),
-          ),
         if (people == null)
           const Padding(
             padding: EdgeInsets.only(top: 80),
