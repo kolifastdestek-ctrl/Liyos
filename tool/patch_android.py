@@ -231,6 +231,7 @@ import java.io.File
 
 class MainActivity : FlutterFragmentActivity() {
     private var shareChannel: MethodChannel? = null
+    private var updateChannel: MethodChannel? = null
     private var pendingShare: HashMap<String, Any>? = null
     private val ACTION = "com.aileuygulama.liyos.INSTALL_RESULT"
 
@@ -243,6 +244,13 @@ class MainActivity : FlutterFragmentActivity() {
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(confirm)
+                }
+            } else if (status != PackageInstaller.STATUS_SUCCESS) {
+                // Sessiz kurulum olmadı (bazı telefonlar engelliyor): Flutter tarafı normal yükleyiciyi açar.
+                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "kod $status"
+                try {
+                    updateChannel?.invokeMethod("failed", msg)
+                } catch (e: Exception) {
                 }
             }
         }
@@ -285,8 +293,9 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(false)
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/update")
-            .setMethodCallHandler { call, result ->
+        val uc = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "liyos/update")
+        updateChannel = uc
+        uc.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "versionCode" -> {
                         try {

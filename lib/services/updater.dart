@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Kendi kendine güncelleme: GitHub'daki en yeni sürüme bakar, varsa indirir ve kurar.
@@ -10,6 +11,29 @@ class Updater {
   static const _ch = MethodChannel('liyos/update');
   static const _repo = 'kolifastdestek-ctrl/Liyos';
   static bool _running = false;
+  static String? _lastApk;
+  static bool _hooked = false;
+
+  /// Sessiz kurulum başarısız olursa Android'in normal yükleyicisini aç.
+  static void _hook() {
+    if (_hooked) return;
+    _hooked = true;
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'failed') {
+        final p = _lastApk;
+        if (p != null && File(p).existsSync()) {
+          status.value = 'Yükleyici açılıyor, "Güncelle"ye bas';
+          try {
+            await OpenFilex.open(p, type: 'application/vnd.android.package-archive');
+          } catch (_) {}
+          Future.delayed(const Duration(seconds: 15), () => status.value = null);
+        } else {
+          status.value = 'Güncelleme kurulamadı: ${call.arguments}';
+        }
+      }
+      return null;
+    });
+  }
 
   /// Ekranda gösterilecek durum yazısı (null ise gizli).
   static final ValueNotifier<String?> status = ValueNotifier<String?>(null);
@@ -21,6 +45,7 @@ class Updater {
   static Future<String> checkAndInstall({bool manual = false}) async {
     if (_running) return 'Kontrol zaten sürüyor';
     _running = true;
+    _hook();
     try {
       final mine = (await _ch.invokeMethod<int>('versionCode')) ?? 0;
       final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -56,6 +81,7 @@ class Updater {
       final sink = file.openWrite();
       await dres.pipe(sink);
       client.close();
+      _lastApk = file.path;
       status.value = 'Güncelleme kuruluyor…';
       final ok = await _ch.invokeMethod<bool>('install', {'path': file.path});
       if (ok != true) {
