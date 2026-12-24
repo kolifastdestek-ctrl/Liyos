@@ -64,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Profiles.I.start();
     Push.init();
     unawaited(Updater.checkAndInstall());
+    unawaited(CallService.warmUp());
     _loadPinned();
     ShareIntake.onArrived(_checkShared);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkShared());

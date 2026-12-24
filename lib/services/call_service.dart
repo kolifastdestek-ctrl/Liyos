@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../push_config.dart';
 import '../session.dart';
 
 /// WebRTC görüntülü/sesli arama. Sinyalleşme Firestore üzerinden yapılır.
@@ -69,6 +72,46 @@ class CallService {
     'sdpSemantics': 'unified-plan',
   };
 
+  static const _turnUrl = 'https://liyos-turn.kolifastdestek.workers.dev';
+  static List<dynamic>? _turnCache;
+  static DateTime? _turnAt;
+
+  /// Cloudflare TURN (aktarma) sunucusu bilgilerini alır; farklı ağlardaki cihazların bağlanması için.
+  static Future<List<dynamic>> _iceServers() async {
+    final base = List<dynamic>.from(_config['iceServers'] as List);
+    if (_turnCache != null && _turnAt != null && DateTime.now().difference(_turnAt!) < const Duration(hours: 12)) {
+      return [..._turnCache!, ...base];
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client.postUrl(Uri.parse(_turnUrl)).timeout(const Duration(seconds: 6));
+      req.headers.set('x-key', pushKey);
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 200) {
+        final j = jsonDecode(body);
+        final s = j is Map ? j['iceServers'] : null;
+        final list = s is List ? s : (s is Map ? [s] : <dynamic>[]);
+        if (list.isNotEmpty) {
+          _turnCache = list;
+          _turnAt = DateTime.now();
+          return [...list, ...base];
+        }
+      }
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+    return base;
+  }
+
+  /// Arama ekranı açılmadan önce çağrılabilir (ilk aramada bekleme olmasın).
+  static Future<void> warmUp() async {
+    try {
+      await _iceServers();
+    } catch (_) {}
+  }
+
   CallService({required this.callId, required this.isCaller, required this.video});
 
   static CollectionReference<Map<String, dynamic>> get calls => Session.family.collection('calls');
@@ -91,7 +134,10 @@ class CallService {
           : false,
     });
     localRenderer.srcObject = localStream;
-    pc = await createPeerConnection(_config);
+    pc = await createPeerConnection({
+      'iceServers': await _iceServers(),
+      'sdpSemantics': 'unified-plan',
+    });
     for (final t in localStream!.getTracks()) {
       await pc!.addTrack(t, localStream!);
     }
