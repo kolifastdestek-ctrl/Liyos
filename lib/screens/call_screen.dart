@@ -103,6 +103,23 @@ class _CallScreenState extends State<CallScreen> {
     if (mounted) setState(() => ready = true);
     if (widget.isCaller) {
       Ringtone.playOutgoing();
+      CallService.ringingTo = widget.peerUid;
+      CallService.cancelRinging = () {
+        call.hangUp(status: 'ended');
+        _finish('Karşı taraf seni arıyor');
+      };
+      call.onAccepted = () {
+        CallService.ringingTo = null;
+        CallService.cancelRinging = null;
+        Ringtone.stop();
+        noAnswer?.cancel();
+        // Cevaplandı: bağlantı için 35 sn daha bekle.
+        noAnswer = Timer(const Duration(seconds: 35), () async {
+          if (connected) return;
+          await call.hangUp(status: 'ended');
+          _finish('Bağlantı kurulamadı');
+        });
+      };
       await call.startOutgoing(to: widget.peerUid);
       unawaited(Push.call(widget.peerUid, widget.video));
       noAnswer = Timer(const Duration(seconds: 45), () async {
@@ -122,6 +139,10 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _finish(String msg) async {
     if (closing) return;
     closing = true;
+    if (CallService.ringingTo == widget.peerUid) {
+      CallService.ringingTo = null;
+      CallService.cancelRinging = null;
+    }
     ticker?.cancel();
     noAnswer?.cancel();
     Ringtone.stop();
@@ -241,6 +262,10 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void dispose() {
     CallService.active = CallService.active > 0 ? CallService.active - 1 : 0;
+    if (CallService.ringingTo == widget.peerUid) {
+      CallService.ringingTo = null;
+      CallService.cancelRinging = null;
+    }
     ticker?.cancel();
     noAnswer?.cancel();
     Ringtone.stop();

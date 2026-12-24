@@ -25,6 +25,10 @@ class CallService {
   /// Açık arama sayısı (meşgul bilgisi için).
   static int active = 0;
 
+  /// Şu an çaldırdığım (henüz cevaplanmamış) giden arama: kime ve iptal etme işlevi.
+  static String? ringingTo;
+  static void Function()? cancelRinging;
+
   /// Görüntülü aramadaki filtre/efekt (iki taraf da aynı görür).
   final ValueNotifier<Map<String, dynamic>?> fx = ValueNotifier(null);
 
@@ -37,6 +41,8 @@ class CallService {
 
   void Function()? onRemoteStream;
   void Function()? onConnected;
+  void Function()? onAccepted;
+  bool _acceptedSeen = false;
   void Function(String status)? onEnded;
 
   static const Map<String, dynamic> _config = {
@@ -152,6 +158,10 @@ class CallService {
         await _flushCandidates();
       }
       final status = d['status'] as String?;
+      if (status == 'accepted' && !_acceptedSeen) {
+        _acceptedSeen = true;
+        onAccepted?.call();
+      }
       if (status == 'rejected' && d['busy'] == true) {
         onEnded?.call('busy');
       } else if (status == 'ended' || status == 'rejected') {

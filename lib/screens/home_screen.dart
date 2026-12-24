@@ -109,11 +109,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (d == null || shownCalls.contains(ch.doc.id)) continue;
         final created = d['createdAt'];
         if (created is Timestamp &&
-            DateTime.now().difference(created.toDate()) > const Duration(seconds: 60)) {
+            DateTime.now().difference(created.toDate()) > const Duration(minutes: 3)) {
           continue; // eski, cevapsız kalmış arama
         }
         shownCalls.add(ch.doc.id);
-        if (CallService.active > 0) {
+        final from = d['from'] as String? ?? '';
+        // İkimiz aynı anda birbirimizi aradıysak: kimliği büyük olan kendi aramasını bırakıp gelen aramayı gösterir.
+        if (CallService.ringingTo == from && Session.uid.compareTo(from) > 0 && CallService.cancelRinging != null) {
+          CallService.cancelRinging!();
+        } else if (CallService.active > 0) {
           // Başka bir görüşmedeyim: arayana "meşgul" bildir.
           ch.doc.reference.update({'status': 'rejected', 'busy': true}).catchError((_) {});
           continue;
