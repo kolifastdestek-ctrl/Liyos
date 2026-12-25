@@ -63,7 +63,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Profiles.I.addListener(_profilesChanged);
     Profiles.I.start();
     Push.init();
-    unawaited(Updater.checkAndInstall());
+    unawaited(Updater.checkQuiet());
     unawaited(CallService.warmUp());
     _loadPinned();
     ShareIntake.onArrived(_checkShared);
@@ -562,6 +562,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
                     const SizedBox(width: 12),
                     Text(st, style: const TextStyle(color: Colors.white, fontSize: 14)),
+                  ]),
+                ),
+        ),
+        ValueListenableBuilder<int?>(
+          valueListenable: Updater.available,
+          builder: (_, v, __) => v == null
+              ? const SizedBox.shrink()
+              : Container(
+                  width: double.infinity,
+                  color: const Color(0xFFE7F6EC),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+                  child: Row(children: [
+                    const Icon(Icons.system_update_rounded, color: C.greenDark, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(child: Text('Yeni sürüm var (1.0.$v)', style: const TextStyle(fontSize: 14))),
+                    TextButton(onPressed: Updater.later, child: const Text('Sonra')),
+                    TextButton(
+                      onPressed: () async {
+                        final r = await Updater.checkAndInstall();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(r)));
+                        }
+                      },
+                      child: const Text('Güncelle', style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
                   ]),
                 ),
         ),
